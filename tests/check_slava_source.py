@@ -1,17 +1,21 @@
 """Offline checks for the supplied archive using the pinned client and no sockets."""
+import json
 from pathlib import Path
 import os
 import struct
 import sys
+import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import rakbot
-sys.path.insert(0, os.environ.get("RAKBOT_TEST_ENGINE", str(rakbot.DATA / ("PyRakBR-" + rakbot.SLAVA_REVISION))))
+sys.path.insert(0, os.environ.get("RAKBOT_TEST_ENGINE", str(rakbot.ENGINE)))
 
 from bot import Bot
+from samp.api import BotAPI
 from samp.constants import RPC
 from samp.interfaces import parse_json_payload
 from slava_source.driver import SourceStory, StorySync, STAGES, tutorial
@@ -282,6 +286,66 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(self.sent(73), [dict(cs=2,t=2,type=1),dict(bt1=[11],t=3),dict(d=1,t=4)])
         self.screen(13,o=1,i="Получено 20000")
         self.assertTrue(self.driver.progress()["completed"])
+
+
+class SharedWorkerTest(unittest.TestCase):
+    def test_story_clients_use_shared_runtime_and_isolated_controls(self):
+        sessions = {}
+
+        def fake_connect(api):
+            session = api.session
+            session._init_game_received.set()
+            session.connected = True
+            session.registration.status = lambda: {"state": "authenticated"}
+            session._emit_callback("onQuestTask", tutorial.GOALS[0])
+            sessions[session.nickname] = session
+            return True
+
+        def fake_disconnect(api):
+            api.session.connected = False
+
+        def await_status(path, matches):
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                try:
+                    status = json.loads(path.read_text())
+                except FileNotFoundError:
+                    time.sleep(0.01)
+                    continue
+                if matches(status):
+                    return status
+                time.sleep(0.01)
+            self.fail(f"Expected status was not published for {path}")
+
+        engine = Path(os.environ.get("RAKBOT_TEST_ENGINE", str(rakbot.ENGINE)))
+        handles = []
+        with tempfile.TemporaryDirectory() as profiles, patch.dict(os.environ, {"BBOT_SUBPROCESS": "0"}), \
+                patch.object(rakbot, "prepare_engine", return_value=engine), \
+                patch.object(BotAPI, "connect", fake_connect), patch.object(BotAPI, "disconnect", fake_disconnect), \
+                patch.object(Bot, "_load_scripts"), patch("socket.socket.connect", side_effect=AssertionError), \
+                patch("socket.socket.sendto", side_effect=AssertionError):
+            try:
+                for nick in ("Quest_One", "Quest_Two"):
+                    handle, status = rakbot.launch("192.0.2.1", 7777, nick, "auto", tutorial=True,
+                                                   profile_root=Path(profiles))
+                    handles.append((handle, status))
+                    self.assertIsInstance(handle, rakbot.BotProcessHandle)
+                    self.assertEqual(handle.pid, os.getpid())
+                    await_status(status, lambda data: data.get("story_source") and data.get("tutorial_stage") == 1)
+
+                first, first_status = handles[0]
+                second_status = handles[1][1]
+                self.assertIsNot(sessions["Quest_One"].api._local_emitter, sessions["Quest_Two"].api._local_emitter)
+                self.assertTrue(first.enqueue_control({"action": "tutorial_pause", "time": time.time()}))
+                await_status(first_status, lambda data: data.get("story_paused"))
+                self.assertFalse(await_status(second_status, lambda data: data.get("story_source"))["story_paused"])
+                self.assertTrue(first.enqueue_control({"action": "tutorial_resume", "time": time.time()}))
+                await_status(first_status, lambda data: not data.get("story_paused"))
+            finally:
+                for handle, _ in handles:
+                    handle.terminate()
+                for handle, _ in handles:
+                    handle.wait(timeout=4)
 
 
 if __name__ == '__main__':

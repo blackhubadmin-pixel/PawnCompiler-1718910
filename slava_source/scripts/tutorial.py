@@ -1,7 +1,10 @@
 """RakSAMP tutorial port. PyRakBR supplies live sync, events and the driving seat."""
 
 from bisect import bisect_right
+from collections.abc import Mapping
+from functools import lru_cache
 import math
+from operator import itemgetter
 import struct
 import time
 from pathlib import Path
@@ -51,32 +54,73 @@ REPAIR_SHOP_STATUS = bytes.fromhex(
 )
 
 
+ROUTE_FILES = {
+    7: "tutorial_car_route.bin",
+    12: "tutorial_styling_route.bin",
+    13: "tutorial_fuel_route.bin",
+    15: "tutorial_fuel_exit_route.bin",
+    20: "tutorial_arzamas_route.bin",
+    22: "tutorial_mine_approach_route.bin",
+    28: "tutorial_return_route.bin",
+    29: "tutorial_uncle_approach_route.bin",
+}
+FRAME = struct.Struct("<f66s")
+
+
+class RouteFrames:
+    """Keep BRTR data packed and decode a frame only when playback needs it."""
+
+    def __init__(self, data, count):
+        self.data = data
+        self.count = count
+
+    def __len__(self):
+        return self.count
+
+    def __getitem__(self, index):
+        if index < 0:
+            index += self.count
+        if not 0 <= index < self.count:
+            raise IndexError(index)
+        return FRAME.unpack_from(self.data, 6 + index * FRAME.size)
+
+
+@lru_cache(maxsize=len(ROUTE_FILES))
 def load_car_route(filename="tutorial_car_route.bin"):
     raw = Path(__file__).with_name(filename).read_bytes()
     if raw[:4] != b"BRTR" or len(raw) < 6:
         raise ValueError("tutorial car route header")
     count = struct.unpack_from("<H", raw, 4)[0]
-    if len(raw) != 6 + count * 70 or count < 2:
+    if len(raw) != 6 + count * FRAME.size or count < 2:
         raise ValueError("tutorial car route length")
-    route = tuple((struct.unpack_from("<f", raw, 6 + i * 70)[0], raw[10 + i * 70:76 + i * 70])
-                  for i in range(count))
-    if any(packet[:1] != b"\x22" or len(packet) != 66 for _, packet in route):
-        raise ValueError("tutorial car route packet")
-    if (any(not math.isfinite(t) or t < 0 or not all(map(math.isfinite, struct.unpack_from("<10f", frame, 9)))
-            for t, frame in route) or any(b[0] < a[0] for a, b in zip(route, route[1:]))):
-        raise ValueError("invalid tutorial route coordinates or time")
+    route = RouteFrames(raw, count)
+    last_time = 0.0
+    for frame_time, packet in route:
+        if packet[:1] != b"\x22":
+            raise ValueError("tutorial car route packet")
+        if (not math.isfinite(frame_time) or frame_time < last_time
+                or not all(map(math.isfinite, struct.unpack_from("<10f", packet, 9)))):
+            raise ValueError("invalid tutorial route coordinates or time")
+        last_time = frame_time
     return route
 
 
+class RouteCatalog(Mapping):
+    def __getitem__(self, stage):
+        return load_car_route(ROUTE_FILES[stage])
+
+    def __iter__(self):
+        return iter(ROUTE_FILES)
+
+    def __len__(self):
+        return len(ROUTE_FILES)
+
+    def __contains__(self, stage):
+        return stage in ROUTE_FILES
+
+
 def setup(api, events):
-    routes = {7: load_car_route(), 12: load_car_route("tutorial_styling_route.bin"),
-              13: load_car_route("tutorial_fuel_route.bin"),
-              15: load_car_route("tutorial_fuel_exit_route.bin"),
-              20: load_car_route("tutorial_arzamas_route.bin"),
-              22: load_car_route("tutorial_mine_approach_route.bin"),
-              28: load_car_route("tutorial_return_route.bin"),
-              29: load_car_route("tutorial_uncle_approach_route.bin")}
-    route_times = {stage: [t for t, _ in route] for stage, route in routes.items()}
+    routes = RouteCatalog()
     state = {"goal": "", "stage": 0, "paused": False, "due": 0.0, "reply": None,
              "pickups": {}, "route_start": 0.0, "route_index": -1,
              "stage7_call_sent": False,
@@ -579,7 +623,7 @@ def setup(api, events):
             api.log("[TUTORIAL] route stopped: vehicle changed")
             return False
         elapsed = max(0.0, (state["paused_at"] or now) - state["route_start"])
-        target = max(0, bisect_right(route_times[route_stage], elapsed * SPEED) - 1)
+        target = max(0, bisect_right(route, elapsed * SPEED, key=itemgetter(0)) - 1)
         if route_stage == 7 and not state["stage7_call_sent"]:
             target = min(target, len(route) - 50)
         # Keep consecutive vehicle sync frames when the timer falls behind.

@@ -34,20 +34,20 @@ from tutorial import (SLAVA_TASKS, normalize, npc_answer, walk_target,
 JOIN_VERSION = bytes.fromhex("864A8B6B016B06000000")
 
 
-def configure_client_join():
-    """Each worker has its own PyRakBR registry. Leave the engine cache untouched."""
-    from samp.packets import RPC_BUILDERS, RPCBuilder
+def configure_client_join(session):
+    """Keep the original quest client's version header on this session only."""
+    from samp.constants import RPC
+    from samp.packets import PacketBuilder, RPCBuilder
 
-    original = RPCBuilder.payload_client_join
-
-    def build_join(nickname, server_challenge=None):
-        data, bits = original(nickname, server_challenge)
-        if not data.startswith(bytes.fromhex("864A8B6B026906000000")):
+    def send_join():
+        data, bits = RPCBuilder.payload_client_join(session.nickname, session._server_challenge)
+        if not data.startswith((bytes.fromhex("864A8B6B026906000000"), bytes.fromhex("874A8B6B020B06000000"))):
             raise ValueError("Unexpected PyRakBR CLIENT_JOIN layout")
-        return JOIN_VERSION + data[len(JOIN_VERSION):], bits
+        payload = JOIN_VERSION + data[len(JOIN_VERSION):]
+        packet = PacketBuilder.rpc(RPCBuilder.create(RPC.CLIENT_JOIN, payload, bits))
+        session._sender.send(packet, rpc_name="client_join")
 
-    rpc_id, _ = RPC_BUILDERS["client_join"]
-    RPC_BUILDERS["client_join"] = (rpc_id, build_join)
+    session.send_rpc_client_join = send_join
 
 
 def slava_dialog_allows_interaction(dialog):
@@ -129,22 +129,7 @@ def configure_guide_delivery():
     PACKET_DELIVERY[GUIDE_CLOSE_PACKET] = (PacketReliability.RELIABLE, priority, channel)
 
 
-def configure_client_logging(logger):
-    """Keep PyRakBR's move-stop log from interrupting onShowDialog."""
-    from inspect import signature
-
-    logger.configure(info=False, debug=False, packet=False, event=False,
-                     chat=False, dialog=False, gametext=False)
-    # In the pinned client, _handle_coord_movement_dialog passes flush=True
-    # before emitting the dialog. Its queued logger only accepts the message.
-    info = logger.info
-    if "flush" not in signature(info).parameters:
-        def client_info(message, *, flush=False):
-            return info(message)
-        logger.info = client_info
-
-
-def worker(profile, mode, *, engine, source_story=None):
+def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None):
     tutorial = True
     story_mode = bool(tutorial)
     if source_story is None:
@@ -166,13 +151,12 @@ def worker(profile, mode, *, engine, source_story=None):
     slava_stand = None
     mine_adapter = MineAdapter(story_actions.config.get("mine_adapter")) if story_mode else None
     story_disconnected = False
-    sys.path.insert(0, str(engine))
-    from bot import Bot
-    from core import logger
+    from rakbot import LocalEventEmitter, ensure_engine_runtime
+
+    HeadlessBot = ensure_engine_runtime(engine)
     from core.bitstream import BitStream
     from logic.json_ui import JsonUIConfig
     from logic.registration import RegistrationConfig
-    from logic.events import emitter
     from samp.constants import RPC
     from samp.interfaces import InterfaceID, build_json_packet
     from samp.packets import PacketBuilder
@@ -181,15 +165,10 @@ def worker(profile, mode, *, engine, source_story=None):
     if source_story:
         from slava_source.driver import SourceStory, StorySync, COMMANDS
 
-    # Console output is discarded by the parent; keep structured diagnostics instead.
-    configure_client_logging(logger)
-
-    class HeadlessBot(Bot):
-        def _start_window_title_updater(self):
-            pass
-
+    emitter = LocalEventEmitter()
     account = json.loads(profile.read_text())
-    proxy = os.environ.pop("_BBOT_WORKER_PROXY", None)
+    if handle is None:
+        proxy = os.environ.pop("_BBOT_WORKER_PROXY", None)
     status = profile.with_name("status.json")
     stopping = False
     request = status.with_name("spawn_request.json")
@@ -1024,19 +1003,29 @@ def worker(profile, mode, *, engine, source_story=None):
             unknown_ui.clear()
             note("Соединение закрыто")
 
-    def stop(signum, frame):
+    bot = None
+
+    def stop(signum=None, frame=None):
         nonlocal stopping
         stopping = True
+        if bot is not None and not bot.session._init_game_received.is_set():
+            bot.session.connected = False
 
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
+    if handle is not None:
+        handle._register_stop_callback(stop)
+    else:
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+    ignored_controls = ("scheduled_chat", *COMMANDS) if source_story else ("scheduled_chat",)
 
     def manual_control_pending():
+        if handle is not None and handle.has_manual_control(ignored=ignored_controls):
+            return True
         if not control_request.exists():
             return False
         try:
             action = json.loads(control_request.read_text()).get("action")
-            return action != "scheduled_chat" and not (archive and action in COMMANDS)
+            return action not in ignored_controls
         except (OSError, ValueError, AttributeError):
             return True
 
@@ -1100,17 +1089,19 @@ def worker(profile, mode, *, engine, source_story=None):
 
     def execute_control(api, auth_state):
         nonlocal control_result, players_view, arrival_interaction
-        if not control_request.exists():
-            return
-        # Claim atomically so that a halt queued during processing survives.
-        claimed = control_request.with_suffix(".processing")
-        try:
-            control_request.replace(claimed)
-            job = json.loads(claimed.read_text())
-        except (OSError, ValueError):
-            return
-        finally:
-            claimed.unlink(missing_ok=True)
+        job = handle.pop_control() if handle is not None else None
+        if job is None:
+            if not control_request.exists():
+                return
+            # Claim atomically so that a halt queued during processing survives.
+            claimed = control_request.with_suffix(".processing")
+            try:
+                control_request.replace(claimed)
+                job = json.loads(claimed.read_text())
+            except (OSError, ValueError):
+                return
+            finally:
+                claimed.unlink(missing_ok=True)
         try:
             if time.time() - job["time"] > 15:
                 raise ValueError("Запрос устарел")
@@ -1384,9 +1375,7 @@ def worker(profile, mode, *, engine, source_story=None):
         tmp.replace(status)
         last_report = payload
 
-    bot = None
     try:
-        configure_client_join()
         note(f"PyRakBR {engine.name[-40:-32]} · подключение к серверу")
         report("connecting")
         try:
@@ -1399,6 +1388,8 @@ def worker(profile, mode, *, engine, source_story=None):
                 registration=RegistrationConfig(
                     enabled=True, auto_login=(mode == "existing"), password=account["password"]
                 ),
+                local_emitter=emitter,
+                need_world_sync=True,
             )
         except Exception:
             if not proxy:
@@ -1406,6 +1397,7 @@ def worker(profile, mode, *, engine, source_story=None):
             record_failure("transport_error", "proxy", "Не удалось настроить SOCKS5-прокси с UDP")
             report("transport_error")
             return 1
+        configure_client_join(bot.session)
         if source_story:
             archive = SourceStory(bot.api, transport, recording, story_actions,
                                   lambda text: tutorial_trace.append(clean(text)))
@@ -1438,6 +1430,9 @@ def worker(profile, mode, *, engine, source_story=None):
                 original_handle(packet)
 
         bot.session.registration.handle = handle_auth
+        if stopping:
+            report("stopped")
+            return 0
         connected = bot.api.connect()
         if not connected:
             if not (bot.session.is_reconnecting() or bot.session.is_handshake_recovery_pending()):
@@ -1459,11 +1454,13 @@ def worker(profile, mode, *, engine, source_story=None):
                 report(network_failure)
                 return 1
             elif bot.api.is_connected():
-                if request.exists():
+                spawn_id = handle.pop_spawn() if handle is not None else None
+                if spawn_id is None and request.exists():
                     try:
                         spawn_id = json.loads(request.read_text())["id"]
                     finally:
                         request.unlink(missing_ok=True)
+                if spawn_id is not None:
                     with lock:
                         offered = spawn_options is not None and any(
                             type(item) is int and item == spawn_id for item in spawn_options
@@ -2172,7 +2169,11 @@ def worker(profile, mode, *, engine, source_story=None):
                                                            "medkit_buy", "medkit_use", "exit_shop",
                                                            "repair_buy", "exit_second_shop"}):
                 moving = True
-            time.sleep(0.05 if mine_poll or archive else 0.1 if moving else 1)
+            delay = 0.05 if mine_poll or archive else 0.1 if moving else 1
+            if handle is None:
+                time.sleep(delay)
+            else:
+                handle.wait_loop(delay)
         report("stopped")
         return 0
     except Exception as exc:

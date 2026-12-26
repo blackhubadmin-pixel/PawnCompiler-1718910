@@ -32,7 +32,6 @@ ROOT = Path(__file__).resolve().parent
 DATA = ROOT / ".bbot"
 REVISION = "2aa048da0219124e1c0c5b4cbb81805c45e28338"
 ENGINE = DATA / ("PyRakBR-" + REVISION)
-SLAVA_REVISION = "a9a862783f73db64c84694a27b90f5047296e591"
 
 _RUNTIME_LOCK = Lock()
 _RUNTIME_READY = False
@@ -362,9 +361,9 @@ class BotProcessHandle:
         with self._lock:
             return bool(self._control_queue)
 
-    def has_manual_control(self) -> bool:
+    def has_manual_control(self, *, ignored=("scheduled_chat",)) -> bool:
         with self._lock:
-            return any(item.get("action") != "scheduled_chat" for item in self._control_queue)
+            return any(item.get("action") not in ignored for item in self._control_queue)
 
     def enqueue_control(self, job: dict) -> bool:
         action = str(job.get("action") or "")
@@ -940,6 +939,12 @@ def ensure_engine_runtime(engine=None):
             info=True, debug=False, packet=False, event=False,
             chat=False, dialog=False, gametext=False,
         )
+        _original_info = _engine_logger.info
+
+        def _movement_safe_info(message, *, flush=False):
+            return _original_info(message)
+
+        _engine_logger.info = _movement_safe_info
         _engine_logger._ensure_writer = lambda: None
 
         def _routed_safe_print(message, add_timestamp=True):
@@ -1141,20 +1146,19 @@ def read_auto_upgrade_setting() -> bool:
     return True
 
 
-def prepare_engine(revision=REVISION):
-    engine = ENGINE if revision == REVISION else DATA / ("PyRakBR-" + revision)
-    if (engine / "bot.py").is_file() and (engine / "server_ips.txt").is_file():
-        return engine
+def prepare_engine():
+    if (ENGINE / "bot.py").is_file() and (ENGINE / "server_ips.txt").is_file():
+        return ENGINE
     with _RUNTIME_LOCK:
-        has_bot = (engine / "bot.py").is_file()
-        has_ips = (engine / "server_ips.txt").is_file()
+        has_bot = (ENGINE / "bot.py").is_file()
+        has_ips = (ENGINE / "server_ips.txt").is_file()
         if has_bot and has_ips:
-            return engine
+            return ENGINE
         DATA.mkdir(mode=0o700, exist_ok=True)
         with TemporaryDirectory(dir=DATA) as directory:
             temp = Path(directory)
             archive = temp / "source.zip"
-            url = f"https://codeload.github.com/Sahiro01/PyRakBR-fork/zip/{revision}"
+            url = f"https://codeload.github.com/Sahiro01/PyRakBR-fork/zip/{REVISION}"
             with urlopen(url, timeout=30) as response:
                 archive.write_bytes(response.read(8 * 1024 * 1024 + 1))
             if archive.stat().st_size > 8 * 1024 * 1024:
@@ -1164,11 +1168,11 @@ def prepare_engine(revision=REVISION):
                     for entry in z.infolist():
                         parts = PurePosixPath(entry.filename).parts[1:]
                         if not entry.is_dir() and parts == ("server_ips.txt",):
-                            tmp_ips = engine / "server_ips.txt.tmp"
+                            tmp_ips = ENGINE / "server_ips.txt.tmp"
                             tmp_ips.write_bytes(z.read(entry))
-                            tmp_ips.replace(engine / "server_ips.txt")
+                            tmp_ips.replace(ENGINE / "server_ips.txt")
                             break
-                return engine
+                return ENGINE
             source = temp / "source"
             with ZipFile(archive) as z:
                 for entry in z.infolist():
@@ -1182,8 +1186,8 @@ def prepare_engine(revision=REVISION):
                     target.write_bytes(z.read(entry))
             if not (source / "bot.py").is_file():
                 raise ValueError("PyRakBR source missing")
-            source.rename(engine)
-        return engine
+            source.rename(ENGINE)
+        return ENGINE
 
 
 def profile_path(ip, port, nick, *, root_dir=None):
@@ -1262,14 +1266,14 @@ def launch(ip, port, nick, mode, password=None, proxy=None, tutorial=False, tuto
     resolved_goal = str(cbt2_goal or "vip_level3")
     if mode not in ("auto", "existing"):
         raise ValueError("Unsupported account mode")
-    engine = prepare_engine(SLAVA_REVISION) if tutorial else prepare_engine()
+    engine = prepare_engine()
     profile = get_profile(ip, port, nick, password, root_dir=profile_root)
     status = profile.with_name("status.json")
     status.unlink(missing_ok=True)
     status.with_name("state.json").unlink(missing_ok=True)
     status.with_name("spawn_request.json").unlink(missing_ok=True)
     status.with_name("control_request.json").unlink(missing_ok=True)
-    if tutorial or os.environ.get("BBOT_SUBPROCESS") == "1":
+    if os.environ.get("BBOT_SUBPROCESS") == "1":
         env = {k: v for k, v in os.environ.items()
                if k not in {"BOT_TOKEN", "BOT_OWNER_ID", "BOT_PROXY", "_BBOT_WORKER_PROXY", "_BBOT_AUTO_UPGRADE", "_BBOT_CBT2_GOAL"}}
         if proxy:
@@ -1294,6 +1298,12 @@ def launch(ip, port, nick, mode, password=None, proxy=None, tutorial=False, tuto
         handle.account_snapshot = json.loads(profile.read_text())
     except (OSError, ValueError):
         handle.account_snapshot = {"nick": nick, "password": password}
+
+    if tutorial:
+        from slava_worker import worker as quest_worker
+
+        handle._start(lambda: quest_worker(profile, mode, engine=engine, handle=handle, proxy=proxy))
+        return handle, status
 
     handle._start(lambda: worker(
         profile, mode,
