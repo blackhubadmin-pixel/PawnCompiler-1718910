@@ -1,4 +1,5 @@
 """Offline checks for the supplied archive using the pinned client and no sockets."""
+import hashlib
 import json
 from pathlib import Path
 import os
@@ -123,6 +124,17 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(self.state["route_index"], -1)
         self.drive(key)
 
+    def test_loaded_script_and_tracks_match_supplied_zip(self):
+        folder = Path(tutorial.__file__).parent
+        files = sorted([folder / "tutorial.py", *folder.glob("tutorial_*_route.bin")])
+        self.assertEqual(len(files), 9)
+        digest = hashlib.sha256()
+        for path in files:
+            digest.update(path.read_bytes())
+        self.assertEqual(digest.hexdigest(), "6cea3e74fc68881849b3f6f7b4313c1c8926466c6be1bb945d417e4bdd1577ed")
+        for callback in self.driver.callbacks.values():
+            self.assertEqual(Path(callback.__code__.co_filename).resolve(), Path(tutorial.__file__).resolve())
+
     def test_all_stages_and_frames(self):
         self.assertEqual(len(tutorial.GOALS), 30)
         self.assertEqual(sum(map(len, self.driver.tracks.values())), 9168)
@@ -215,7 +227,7 @@ class SourceTest(unittest.TestCase):
         self.dialog("Работа шахтера")
         self.tick()
         self.tick(.9)
-        self.assertTrue(self.state["hired"])
+        self.assertTrue(self.driver.hired)
 
     def test_lost_car_after_return_skip(self):
         self.quest(28)
@@ -257,6 +269,7 @@ class SourceTest(unittest.TestCase):
     def test_hints_kiosk_styling_fuel_mine_and_gift(self):
         self.quest(2)
         self.screen(87, o=1, id=23)
+        self.tick(.9)
         self.screen(3, o=1, m=100000)
         self.tick(.9)
         self.tick(.2)
