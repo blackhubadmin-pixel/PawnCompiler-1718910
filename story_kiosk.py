@@ -5,6 +5,7 @@ import re
 import time
 
 from game_interaction import CONTEXT_INTERACTION
+from slava_routes import segment_distance
 from story_gps import point
 from tutorial import KIOSK_TASK, kiosk_marker, normalize, slava_positions
 
@@ -21,11 +22,11 @@ FOOD_GUIDE_ID = 23
 GUIDE_MENU_WAIT = 3.0
 GUIDE_ID = re.compile(r"[A-Za-z0-9_.-]{1,48}")
 
-# Player positions in 1000163617.mp4, 00:10–00:15. Only this spawn has a recorded kiosk.
+# Player positions in 1000164969.mp4, 00:25–00:30. Only this spawn has a recorded kiosk.
 START = (2748.46, -2442.06, 21.81)
-PATH = ((2748.44, -2439.89, 21.81), (2747.09, -2431.48, 21.81),
-        (2744.60, -2429.13, 21.82), (2744.26, -2428.93, 21.82))
-COUNTER_ROTATION = 58.58
+PATH = ((2747.70, -2439.01, 21.81), (2747.27, -2434.87, 21.81),
+        (2745.90, -2431.76, 21.81), (2744.40, -2429.06, 21.82))
+COUNTER_ROTATION = 26.31
 FOODS = ("сосиска в тесте", "хот-дог", "чебурек", "пирожок")
 TITLES = {"меню ларька", "уличный киоск", "киоск", "ларек", "ларёк"}
 HINT_BUTTONS = {"понятно", "хорошо", "далее", "закрыть", "ок"}
@@ -526,10 +527,17 @@ class KioskRun:
             self.stop(api)
             self.standing_at = None
             return "Киоск · жду управления персонажем на улице"
-        if math.dist(pos, START) <= 3:
-            self.recorded = True
-        elif math.dist(pos, PATH[-1]) <= COUNTER_ARRIVAL:
+        if math.dist(pos, PATH[-1]) <= COUNTER_ARRIVAL:
             self.recorded, self.path_index = True, len(PATH)
+        elif self.path_index == 0 and self.destination is None:
+            # The server can restore the kiosk task halfway from Slava to
+            # the counter. Select the segment only once, before moving.
+            gap, index = min((segment_distance(pos, a, b), i)
+                             for i, (a, b) in enumerate(zip((START, *PATH), PATH)))
+            if gap <= 1.25:
+                self.recorded, self.path_index = True, index
+            elif math.dist(pos, START) <= 3:
+                self.recorded = True
         target, pickup, source = kiosk_target(pos, icons, labels, api.getallpickups(),
                                               checkpoint, self.previous, self.recorded)
         if now < self.next_try:

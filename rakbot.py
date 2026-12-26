@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parent
 DATA = ROOT / ".bbot"
 REVISION = "2aa048da0219124e1c0c5b4cbb81805c45e28338"
 ENGINE = DATA / ("PyRakBR-" + REVISION)
+SLAVA_REVISION = "a9a862783f73db64c84694a27b90f5047296e591"
 
 _RUNTIME_LOCK = Lock()
 _RUNTIME_READY = False
@@ -1140,19 +1141,20 @@ def read_auto_upgrade_setting() -> bool:
     return True
 
 
-def prepare_engine():
-    if (ENGINE / "bot.py").is_file() and (ENGINE / "server_ips.txt").is_file():
-        return ENGINE
+def prepare_engine(revision=REVISION):
+    engine = ENGINE if revision == REVISION else DATA / ("PyRakBR-" + revision)
+    if (engine / "bot.py").is_file() and (engine / "server_ips.txt").is_file():
+        return engine
     with _RUNTIME_LOCK:
-        has_bot = (ENGINE / "bot.py").is_file()
-        has_ips = (ENGINE / "server_ips.txt").is_file()
+        has_bot = (engine / "bot.py").is_file()
+        has_ips = (engine / "server_ips.txt").is_file()
         if has_bot and has_ips:
-            return ENGINE
+            return engine
         DATA.mkdir(mode=0o700, exist_ok=True)
         with TemporaryDirectory(dir=DATA) as directory:
             temp = Path(directory)
             archive = temp / "source.zip"
-            url = f"https://codeload.github.com/Sahiro01/PyRakBR-fork/zip/{REVISION}"
+            url = f"https://codeload.github.com/Sahiro01/PyRakBR-fork/zip/{revision}"
             with urlopen(url, timeout=30) as response:
                 archive.write_bytes(response.read(8 * 1024 * 1024 + 1))
             if archive.stat().st_size > 8 * 1024 * 1024:
@@ -1162,11 +1164,11 @@ def prepare_engine():
                     for entry in z.infolist():
                         parts = PurePosixPath(entry.filename).parts[1:]
                         if not entry.is_dir() and parts == ("server_ips.txt",):
-                            tmp_ips = ENGINE / "server_ips.txt.tmp"
+                            tmp_ips = engine / "server_ips.txt.tmp"
                             tmp_ips.write_bytes(z.read(entry))
-                            tmp_ips.replace(ENGINE / "server_ips.txt")
+                            tmp_ips.replace(engine / "server_ips.txt")
                             break
-                return ENGINE
+                return engine
             source = temp / "source"
             with ZipFile(archive) as z:
                 for entry in z.infolist():
@@ -1180,8 +1182,8 @@ def prepare_engine():
                     target.write_bytes(z.read(entry))
             if not (source / "bot.py").is_file():
                 raise ValueError("PyRakBR source missing")
-            source.rename(ENGINE)
-        return ENGINE
+            source.rename(engine)
+        return engine
 
 
 def profile_path(ip, port, nick, *, root_dir=None):
@@ -1260,7 +1262,7 @@ def launch(ip, port, nick, mode, password=None, proxy=None, tutorial=False, tuto
     resolved_goal = str(cbt2_goal or "vip_level3")
     if mode not in ("auto", "existing"):
         raise ValueError("Unsupported account mode")
-    engine = prepare_engine()
+    engine = prepare_engine(SLAVA_REVISION) if tutorial else prepare_engine()
     profile = get_profile(ip, port, nick, password, root_dir=profile_root)
     status = profile.with_name("status.json")
     status.unlink(missing_ok=True)

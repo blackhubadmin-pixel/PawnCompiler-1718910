@@ -1505,7 +1505,7 @@ async def launch_accounts(update, context):
 
 def slava_diagnostics(current):
     data = {k: current.get(k) for k in ("state", "in_world", "tutorial_task", "tutorial",
-                                        "tutorial_stage", "route_progress", "story_route_status",
+                                        "tutorial_stage", "route_progress",
                                         "story_action_status", "failure")}
     char = current.get("character") or {}
     data["character"] = {k: char.get(k) for k in ("position", "sync", "interior")}
@@ -1581,7 +1581,7 @@ async def run_slava_test(shared, chat, ip, port, nick):
                 rounded = tuple(round(v, 1) for v in position) if isinstance(position, (list, tuple)) and len(position) == 3 and all(type(v) in (int, float) and math.isfinite(v) for v in position) else None
                 progress = (details.get("state"), details.get("tutorial_task"), stage,
                             rounded, character.get("sync"), character.get("interior"),
-                            details.get("story_route_status") or details.get("route_progress"),
+                            details.get("route_progress"),
                             details.get("story_action_status"))
                 now = loop.time()
                 if progress != previous_progress:
@@ -3042,7 +3042,12 @@ def bot_keyboard(context, number, entry):
     if entry.get("tutorial_enabled"):
         rows.append([("📋 Этапы обучения", f"b:{prefix}:tutorial")])
     if entry["process"].poll() is None:
-
+        if entry.get("tutorial_enabled") and details.get("story_source"):
+            command = "tutorial_resume" if details.get("story_paused") else "tutorial_pause"
+            label = "▶ Продолжить сюжет" if details.get("story_paused") else "⏸ Пауза сюжета"
+            rows.append([(label, f"b:{prefix}:{command}")])
+            rows.append([("Пикап", f"b:{prefix}:tutorial_pickup"),
+                         ("Взаимодействие", f"b:{prefix}:tutorial_interact")])
         active = context.bot_data.get("message_bot") == number and message_running(context.bot_data)
         rows.append([(("⏹ Стоп автотекста" if active else "▶ Автотекст"), f"b:{prefix}:autotext")])
         rows.append([("⏹ Остановить", f"b:{prefix}:stop")])
@@ -3102,7 +3107,7 @@ def tutorial_summary(details, enabled):
     lines = ["📚 Дядя Слава"]
     if stage:
         lines.append(f"Этап {stage}/30 · {details.get('tutorial_task') or 'Ожидание цели'}")
-    if route := details.get("story_route_status") or progress_text(details.get("route_progress")):
+    if route := progress_text(details.get("route_progress")):
         lines.append(route)
     if action := details.get("story_action_status"):
         lines.append(action)
@@ -3798,9 +3803,15 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                         "stop": entry.get("stop_requested")}
                 body = format_story_log(parts[2], info, current, entry["process"].poll() is None)
             title = "📋 Дядя Слава — этапы"
-            if progress := current.get("story_route_status") or progress_text(current.get("route_progress")):
+            if progress := progress_text(current.get("route_progress")):
                 title += "\n" + progress
             await show_long_screen(update, title, body, bot_keyboard(context, int(parts[2]), entry))
+        elif parts[3] in ("tutorial_pause", "tutorial_resume", "tutorial_pickup", "tutorial_interact") and len(parts) == 4:
+            entry = selected_bot(context, context.args)
+            if entry is None or not entry.get("tutorial_enabled") or not read_status(entry).get("story_source"):
+                await show_screen(update, "Сюжетные команды недоступны.", reply_markup=menu())
+                return
+            await queue_control(update, context, entry, parts[2], parts[3])
         elif parts[3] == "cbt2_logs" and len(parts) == 4:
             entry = selected_bot(context, context.args)
             if entry is None:

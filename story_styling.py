@@ -4,7 +4,7 @@ import math
 from story_gps import point
 from story_guard import task_key
 
-GARAGE = (2314.32, -2607.41, 20.98)
+GARAGE = (2314.316650390625, -2607.40625, 20.975709915161133)
 # The recorded black preset is quoted at zero. Field m on opening is the balance.
 BLACK = "FF000000"
 LINES = {
@@ -13,18 +13,36 @@ LINES = {
                   "сгоняй в сервис и освежи ей краску"),
     "drive_style": ("цвет посолидней подбери", "мокрый асфальт", "у молодежи модный"),
     "after_paint": ("алло! блин, я же совсем забыл!", "там в 'ласточке' бензина", "срочно езжай на заправку"),
-    "leave_fuel": ("ну что, на месте? и даже толкать не пришлось", "тогда канистру прикупи",
+    "leave_fuel": ("алло! ну что, на месте?", "тогда канистру прикупи",
                    "и ремонтный набор не забудь"),
     "enter_second_car": ("слушай, а как у тебя с деньгами?", "если хочешь заработать"),
+    "drive_arzamas": ("алло! там на шахте мой приятель работает", "если что, он тебя всегда пристроит",
+                      "хороший бригадир"),
+    "exit_mine": ("алло! ну как, ручонки с коленками", "ладно, возвращайся"),
+    "enter_return_car": ("алло! учти, что работы у нас разной много", "да и где потратить заработанное",
+                         "хочешь тебе — машина"),
 }
+
+
+LATE_CALLS = {"enter_second_car", "drive_arzamas", "exit_mine", "enter_return_car"}
+
+
+def garage_marker(icons):
+    """GPSFeed keeps only active destination icons for this stage."""
+    targets = {p for p in icons.values() if math.dist(p, GARAGE) <= 12 and abs(p[2] - GARAGE[2]) <= 3}
+    return targets.pop() if len(targets) == 1 else None
 
 
 def line_duration(stage, index, data):
     lines = LINES.get(stage, ())
     text = task_key(data.get("t"))
     seconds = data.get("d")
-    if (index < len(lines) and text.startswith("дядя слава:") and lines[index] in text
-            and type(seconds) in (int, float) and 0 < seconds <= 60):
+    if (index >= len(lines) or type(seconds) not in (int, float)
+            or not 0 < seconds <= (15 if stage in LATE_CALLS or stage == "leave_fuel" else 60)):
+        return None
+    if stage == "exit_shop":
+        return seconds if text.startswith("дядя слава: " + lines[index]) else None
+    if text.startswith("дядя слава:") and lines[index] in text:
         return seconds
 
 
@@ -68,7 +86,7 @@ class TutorialGarage:
             self.opened = None
             self.closed = self.sent
         elif not self.sent:
-            if data.get("o") == 1 and self.opened is None:
+            if data.get("o") == 1 and (self.opened is None or self.blocked):
                 self.opened = now
                 self.blocked = False
             if self.opened is not None and (not black_available(data)

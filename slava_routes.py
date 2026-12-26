@@ -31,28 +31,28 @@ class SpawnRoute:
 ROUTES = (
     SpawnRoute(1, "1000163725.mp4", (-2161.70, 1557.38, 9.88), (
         (-2163.63, 1556.77, 9.88), (-2167.06, 1554.20, 9.88),
-        (-2169.75, 1549.91, 9.88),
+        (-2169.74, 1549.92, 9.88),
     )),
     SpawnRoute(2, "1000163728.mp4", (1802.24, 2524.31, 14.65), (
         (1799.39, 2523.77, 14.53), (1796.92, 2524.95, 14.53),
         (1794.22, 2528.62, 14.54),
     )),
     SpawnRoute(3, "1000163729.mp4", (-2425.60, 190.88, 26.13), (
-        (-2427.05, 188.30, 26.13),
+        (-2427.02, 188.27, 26.13),
     )),
-    SpawnRoute(4, "1000163730.mp4", (2742.67, -2445.37, 21.81), (
-        (2746.09, -2443.94, 21.81), (2749.16, -2442.65, 21.81),
+    SpawnRoute(4, "1000164969.mp4", (2742.06, -2445.18, 21.81), (
+        (2745.11, -2444.08, 21.81), (2749.15, -2442.04, 21.81),
     )),
     # Waterfront. Descend alongside the railing, round its end, cross the
     # path and climb the open steps to the left of the raised tree bed.
-    SpawnRoute(5, "1000163733.mp4", (-2674.32, 2006.45, 11.24), (
-        (-2677.32, 2005.84, 11.24), (-2679.50, 2006.31, 10.46),
-        (-2681.52, 2006.73, 10.46), (-2683.79, 2006.67, 10.06),
-        (-2684.93, 2006.42, 9.66), (-2685.32, 2005.54, 9.66),
-        (-2684.10, 2003.90, 9.56), (-2683.30, 2002.20, 9.56),
-        (-2683.80, 2000.29, 9.56), (-2683.60, 1999.10, 9.93),
-        (-2683.71, 1998.29, 9.98), (-2683.79, 1996.15, 9.99),
-        (-2683.99, 1993.90, 9.99), (-2684.93, 1989.16, 9.99),
+    SpawnRoute(5, "1000163732.mp4", (-2675.29, 2006.03, 11.24), (
+        (-2676.73, 2005.72, 11.24), (-2679.50, 2006.31, 10.46),
+        (-2680.66, 2006.70, 10.46), (-2683.79, 2006.67, 10.06),
+        (-2684.80, 2006.46, 9.66), (-2685.32, 2005.54, 9.66),
+        (-2684.10, 2003.90, 9.56), (-2683.75, 2002.80, 9.56),
+        (-2683.10, 1999.61, 9.75), (-2683.17, 1998.78, 9.98),
+        (-2683.75, 1994.56, 9.99), (-2684.01, 1990.25, 9.99),
+        (-2683.76, 1988.46, 9.99),
     )),
     SpawnRoute(6, "1000163734.mp4", (843.84, 793.86, 13.41), (
         (839.33, 795.32, 13.32), (835.22, 796.57, 13.25),
@@ -61,14 +61,22 @@ ROUTES = (
 )
 
 
-def segment_distance(p, start, end):
+# The beginning of the long recording shows another landing point at spawn 3.
+ALTERNATE_SPAWN = SpawnRoute(3, "1000164969.mp4", (-2432.52, 191.57, 26.13), (
+    (-2428.60, 188.70, 26.13),
+))
+
+
+def segment_projection(p, start, end):
     delta = [b - a for a, b in zip(start, end)]
     projection = sum((x - a) * d for x, a, d in zip(p, start, delta))
     length_squared = sum(d * d for d in delta)
-    if not length_squared:
-        return math.dist(p, start)
-    fraction = max(0.0, min(1.0, projection / length_squared))
-    return math.dist(p, [a + fraction * d for a, d in zip(start, delta)])
+    fraction = max(0.0, min(1.0, projection / length_squared)) if length_squared else 0.0
+    return tuple(a + fraction * d for a, d in zip(start, delta))
+
+
+def segment_distance(p, start, end):
+    return math.dist(p, segment_projection(p, start, end))
 
 
 def locate(position):
@@ -76,6 +84,8 @@ def locate(position):
     pos = point(position)
     if pos is None:
         return None
+    if math.dist(pos, ALTERNATE_SPAWN.spawn) < 2.0:
+        return ALTERNATE_SPAWN, 0
     matches = []
     for route in ROUTES:
         distance = math.dist(pos, route.spawn)

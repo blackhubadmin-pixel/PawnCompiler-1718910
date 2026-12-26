@@ -29,6 +29,17 @@ WALK_TASKS = SLAVA_TASKS | {
 
 
 def npc_answer(task, name, choices):
+    if not normalize(task) and normalize(name) == "дядя слава":
+        if not isinstance(choices, (tuple, list)) or len(choices) != 2:
+            return None
+        if not all(isinstance(c, dict) and type(c.get("key")) is int and c["key"] >= 0 for c in choices):
+            return None
+        if choices[0]["key"] == choices[1]["key"]:
+            return None
+        buttons = {normalize(c.get("text")): c["key"] for c in choices}
+        if "отказаться" in buttons:
+            return next((buttons[s] for s in ("продолжить", "согласиться") if s in buttons), None)
+        return None
     if normalize(task) not in SLAVA_TASKS or normalize(name) != "дядя слава | обучение":
         return None
     if not isinstance(choices, (list, tuple)) or len(choices) != 1:

@@ -1,4 +1,4 @@
-"""Read-only view of existing LevelUP worker snapshots."""
+"""Данные последнего отчёта игрового процесса."""
 import math
 from story_gps import point
 from transport_diagnostics import reliability_label
@@ -14,7 +14,8 @@ def location_lines(details, stage):
         lines.append("Пауза · сервер заблокировал управление")
     if details.get("story_engine") and stage in ("enter_first", "start_engine", "drive_shop", "medkit_buy"):
         lines.append(clean(details["story_engine"]))
-    if shop and stage in ("drive_shop", "medkit_buy", "enter_shop", "repair_buy"):
+    if shop and stage in ("drive_shop", "medkit_buy", "medkit_use", "exit_shop",
+                          "enter_shop", "repair_buy", "exit_second_shop"):
         if not shop.get("inside"):
             door = point(shop.get("target"))
             if door:
@@ -22,7 +23,19 @@ def location_lines(details, stage):
         lines.extend("• " + clean(event, 140) for event in shop.get("events", [])[-5:])
     if pos:
         lines.append(f"Позиция · {coordinates(pos)} · интерьер {character.get('interior', '?')}")
-    if target:
+    route = details.get("story_route") or {}
+    if route.get("rejoin"):
+        lines.append(clean(route["rejoin"]))
+    goal = point(route.get("goal"))
+    if goal:
+        left = route.get("remaining")
+        label = f"По маршруту · точка {route.get('index')}/{route.get('total')}"
+        if type(left) in (int, float) and math.isfinite(left):
+            label += f" · осталось {left:.1f} м"
+        lines.append(label)
+        lines.append("Конец участка · " + coordinates(goal))
+        target = target or point(route.get("target"))
+    if target and target != goal:
         lines.append("Цель движения · " + coordinates(target, pos))
     return lines
 
@@ -50,6 +63,8 @@ def format_story_log(number, info, details, alive, compact=False):
         status = "Ожидает в очереди сервера"
     elif not info.get("online"):
         status = clean(info.get("event"), 65 if compact else 120) or "Подключение"
+    elif p.get("completed"):
+        status = "Обучение пройдено"
     elif p.get("blocked"):
         status = "Заблокирован"
     elif p.get("unmapped"):
@@ -122,7 +137,7 @@ def format_story_log(number, info, details, alive, compact=False):
         trace = details.get("tutorial_trace")
         if isinstance(trace, list) and trace:
             lines.append("Последние события:")
-            lines.extend("• " + clean(x, 180) for x in trace)
+            lines.extend("• " + clean(x, 180) for x in trace[-8:])
         if alive and p.get("stage_id") == "kiosk":
             lines.append("Киоск v4 · игровой процесс" if details.get("kiosk_version") == 4
                          else "⚠️ Версия киоска не совпадает. Обновите все файлы и перезапустите проект.")
