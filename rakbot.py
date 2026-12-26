@@ -1267,16 +1267,19 @@ def launch(ip, port, nick, mode, password=None, proxy=None, tutorial=False, tuto
     status.with_name("state.json").unlink(missing_ok=True)
     status.with_name("spawn_request.json").unlink(missing_ok=True)
     status.with_name("control_request.json").unlink(missing_ok=True)
-    tutorial_mode = ("tutorial_test" if tutorial_test else "tutorial") if mode == "auto" and tutorial else "skip"
-    if os.environ.get("BBOT_SUBPROCESS") == "1":
+    if tutorial or os.environ.get("BBOT_SUBPROCESS") == "1":
         env = {k: v for k, v in os.environ.items()
                if k not in {"BOT_TOKEN", "BOT_OWNER_ID", "BOT_PROXY", "_BBOT_WORKER_PROXY", "_BBOT_AUTO_UPGRADE", "_BBOT_CBT2_GOAL"}}
         if proxy:
             env["_BBOT_WORKER_PROXY"] = proxy
-        env["_BBOT_AUTO_UPGRADE"] = "1" if resolved_auto_upgrade else "0"
-        env["_BBOT_CBT2_GOAL"] = resolved_goal
+        if tutorial:
+            worker_args = [str(ROOT / "slava_worker.py"), str(profile.resolve()), mode]
+        else:
+            env["_BBOT_AUTO_UPGRADE"] = "1" if resolved_auto_upgrade else "0"
+            env["_BBOT_CBT2_GOAL"] = resolved_goal
+            worker_args = [str(Path(__file__).resolve()), str(profile), mode, "skip"]
         process = subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), str(profile), mode, tutorial_mode],
+            [sys.executable, *worker_args],
             cwd=engine, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
@@ -1292,8 +1295,6 @@ def launch(ip, port, nick, mode, password=None, proxy=None, tutorial=False, tuto
 
     handle._start(lambda: worker(
         profile, mode,
-        tutorial=tutorial_mode in ("tutorial", "tutorial_test"),
-        tutorial_test=tutorial_mode == "tutorial_test",
         stop_event=handle._stop_event,
         proxy_override=proxy,
         handle=handle,

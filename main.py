@@ -20,6 +20,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 import rakbot
 from slava.routes import progress_text
+from story_log import format_story_log
 import stations
 import brversion
 from autopumping import cbt2_transfer
@@ -1504,7 +1505,8 @@ async def launch_accounts(update, context):
 
 def slava_diagnostics(current):
     data = {k: current.get(k) for k in ("state", "in_world", "tutorial_task", "tutorial",
-                                        "tutorial_stage", "route_progress", "failure")}
+                                        "tutorial_stage", "route_progress", "story_route_status",
+                                        "story_action_status", "failure")}
     char = current.get("character") or {}
     data["character"] = {k: char.get(k) for k in ("position", "sync", "interior")}
     data["trace"] = (current.get("tutorial_trace") or [])[-5:]
@@ -1578,7 +1580,9 @@ async def run_slava_test(shared, chat, ip, port, nick):
                 position = character.get("position")
                 rounded = tuple(round(v, 1) for v in position) if isinstance(position, (list, tuple)) and len(position) == 3 and all(type(v) in (int, float) and math.isfinite(v) for v in position) else None
                 progress = (details.get("state"), details.get("tutorial_task"), stage,
-                            rounded, character.get("sync"), character.get("interior"), details.get("route_progress"))
+                            rounded, character.get("sync"), character.get("interior"),
+                            details.get("story_route_status") or details.get("route_progress"),
+                            details.get("story_action_status"))
                 now = loop.time()
                 if progress != previous_progress:
                     previous_progress = progress
@@ -3098,8 +3102,10 @@ def tutorial_summary(details, enabled):
     lines = ["📚 Дядя Слава"]
     if stage:
         lines.append(f"Этап {stage}/30 · {details.get('tutorial_task') or 'Ожидание цели'}")
-    if route := progress_text(details.get("route_progress")):
+    if route := details.get("story_route_status") or progress_text(details.get("route_progress")):
         lines.append(route)
+    if action := details.get("story_action_status"):
+        lines.append(action)
     lines.append({"waiting_quest": "Ожидаем задание", "completed": "Получено уведомление о награде",
                   "manual_stage": "Ручное управление до следующей цели",
                   "failed": "Прохождение остановлено", "unknown": "Неизвестная цель"}.get(state, "Выполняется"))
@@ -3787,8 +3793,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             current = read_status(entry)
             trace = current.get("tutorial_trace") or []
             body = "\n".join(str(line) for line in trace) or "Этапы пока не получены."
+            if current.get("story_progress"):
+                info = {"nick": entry["nick"], "online": world_evidence(current),
+                        "stop": entry.get("stop_requested")}
+                body = format_story_log(parts[2], info, current, entry["process"].poll() is None)
             title = "📋 Дядя Слава — этапы"
-            if progress := progress_text(current.get("route_progress")):
+            if progress := current.get("story_route_status") or progress_text(current.get("route_progress")):
                 title += "\n" + progress
             await show_long_screen(update, title, body, bot_keyboard(context, int(parts[2]), entry))
         elif parts[3] == "cbt2_logs" and len(parts) == 4:
