@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -52,6 +54,7 @@ class Launch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((ip, port, mode, tutorial), ("8.8.8.8", 7777, "auto", True))
         self.assertEqual(len(accounts), 5)
         self.assertEqual(len({n.casefold() for n, _ in accounts}), 5)
+        self.assertEqual(len({n.partition("_")[2].casefold() for n, _ in accounts}), 5)
         for nick, password in accounts:
             self.assertRegex(nick, r"^[A-Za-z]+_[A-Za-z]+$")
             self.assertIsNone(password)
@@ -78,3 +81,50 @@ class Launch(unittest.IsolatedAsyncioTestCase):
         await self.enter("1")
         await self.ctx.bot_data["launch_task"]
         self.assertEqual(len(self.batch.await_args.args[1]), 1)
+
+
+class StoryNickRetry(unittest.IsolatedAsyncioTestCase):
+    async def test_conflict_replaces_only_surname_in_the_same_slot(self):
+        for streams in (1, 2):
+            with self.subTest(streams=streams):
+                await self.run_conflict(streams)
+
+    async def run_conflict(self, streams):
+        shared = {"bots": {}, "stop_launch": False}
+        attempts = []
+
+        def fake_launch(ip, port, nick, mode, password, proxy, tutorial):
+            attempts.append(nick)
+            state = "nickname_taken" if len(attempts) == 1 else "submitted"
+            proc = SimpleNamespace(poll=lambda: None, state=state)
+            return proc, Path(f"/unused/{nick}/status.json")
+
+        def read_state_info(entry):
+            state = entry["process"].state
+            if state == "submitted":
+                shared["stop_launch"] = True
+            return {"state": state, "in_world": state == "submitted"}
+
+        async def stop(entry):
+            entry["process"].poll = lambda: 1
+            entry["process"].state = "stopped"
+
+        with TemporaryDirectory() as folder, patch.object(main.rakbot, "DATA", Path(folder)), \
+                patch.object(main.rakbot, "launch", side_effect=fake_launch), \
+                patch.object(main, "read_state_info", side_effect=read_state_info), \
+                patch.object(main, "stop_process", side_effect=stop), \
+                patch.object(main, "batch_launch_concurrency", return_value=streams), \
+                patch.object(main, "CBT2_WAVE_COOLDOWN_SEC", 0), \
+                patch.object(main, "batch_summary", return_value=""), \
+                patch.object(main, "resource_snapshot", return_value=None), \
+                patch.object(main.brversion, "is_direct_only_endpoint", return_value=True), \
+                patch.object(main.asyncio, "sleep", new_callable=AsyncMock):
+            progress = SimpleNamespace(text="", edit_text=AsyncMock())
+            await main.run_batch(shared, [("Ivan_Ivanov", None)], "192.0.2.1", 7777, "auto", progress, True)
+
+        self.assertEqual(len(attempts), 2)
+        self.assertNotEqual(attempts[0], attempts[1])
+        self.assertTrue(attempts[1].startswith("Ivan_"))
+        self.assertEqual(list(shared["bots"]), [1])
+        self.assertEqual(shared["bots"][1]["nick"], attempts[1])
+        self.assertTrue(shared["bots"][1]["account_ready"])

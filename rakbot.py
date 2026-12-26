@@ -1233,6 +1233,42 @@ def random_nick(ip, port, used):
     raise ValueError("Все сочетания имён и фамилий для этого сервера уже заняты")
 
 
+_STORY_SURNAME_ROOTS = (
+    "Al", "Bel", "Bor", "Dar", "Dor", "Gor", "Kar", "Kor", "Lar", "Lis", "Mel", "Mir",
+    "Mor", "Nov", "Or", "Rad", "Ros", "Sav", "Ser", "Siv", "Sol", "Tor", "Vel", "Vor",
+)
+_STORY_SURNAME_LINKS = (
+    "aba", "ada", "ala", "ana", "ara", "ava", "eda", "ela", "ena", "era", "eva", "ida",
+    "ila", "ina", "ira", "iva", "oba", "oda", "ola", "ona", "ora", "uda", "ula", "una",
+)
+_STORY_SURNAME_ENDS = ("nov", "mov", "rov", "kov", "lin", "nin", "rin", "tin")
+
+
+def random_story_nick(ip, port, used, *, first_name=None):
+    """Choose a surname absent from the local profiles and the current batch."""
+    excluded = {nick.partition("_")[2].casefold() for nick in used}
+    endpoint = f"{ip}_{port}_"
+    profiles = DATA / "profiles"
+    for folder in profiles.glob(f"{endpoint}*"):
+        if (folder / "account.json").is_file():
+            saved_nick = folder.name[len(endpoint):]
+            excluded.add(saved_nick.partition("_")[2].casefold())
+    first = first_name or secrets.choice(_FIRST_NAMES)
+    if first not in _FIRST_NAMES:
+        raise ValueError("Некорректное имя для автоматического запуска сюжета")
+    links = len(_STORY_SURNAME_LINKS)
+    endings = len(_STORY_SURNAME_ENDS)
+    total = len(_STORY_SURNAME_ROOTS) * links * endings
+    start = secrets.randbelow(total)
+    for offset in range(total):
+        root, rest = divmod((start + offset) % total, links * endings)
+        link, end = divmod(rest, endings)
+        surname = _STORY_SURNAME_ROOTS[root] + _STORY_SURNAME_LINKS[link] + _STORY_SURNAME_ENDS[end]
+        if surname.casefold() not in excluded:
+            return f"{first}_{surname}"
+    raise ValueError("На данном сервере исчерпаны фамилии для автоматического запуска сюжета")
+
+
 def get_profile(ip, port, nick, password=None, *, root_dir=None):
     path = profile_path(ip, port, nick, root_dir=root_dir)
     folder = path.parent

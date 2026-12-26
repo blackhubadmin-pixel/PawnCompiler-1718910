@@ -60,4 +60,17 @@ with TemporaryDirectory() as folder, patch.object(rakbot, "DATA", pathlib.Path(f
         assert main.parse_nick_lines(nick) == ([nick], None)
     check("generated batch has 150 valid unique names", len(nicks) == 150)
 
+    with patch.object(rakbot.secrets, "randbelow", return_value=0):
+        first = rakbot.random_story_nick("127.0.0.1", 5125, set(), first_name="Ivan")
+        surname = first.split("_")[1]
+        saved = rakbot.profile_path("127.0.0.1", 5125, f"Petr_{surname.upper()}")
+        saved.parent.mkdir(parents=True)
+        saved.touch()
+        second = rakbot.random_story_nick("127.0.0.1", 5125, set(), first_name="Ivan")
+        third = rakbot.random_story_nick("127.0.0.1", 5125, {second.upper()}, first_name="Ivan")
+        check("story picks distinct surnames against saved profiles and batch",
+              len({nick.split("_")[1].casefold() for nick in (first, second, third)}) == 3)
+        check("story keeps first name and ignores other servers' surnames",
+              rakbot.random_story_nick("127.0.0.1", 5126, set(), first_name="Ivan") == first)
+
 summary()

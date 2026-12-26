@@ -1329,11 +1329,18 @@ def parse_server_endpoint(value):
 async def advance_after_port(update, context):
     data = context.user_data
     if data["mode"] in ("auto", "slava"):
+        choose_nick = rakbot.random_story_nick if data["mode"] == "slava" else rakbot.random_nick
         used = set()
-        for _ in range(data["count"]):
-            nick = rakbot.random_nick(data["ip"], data["port"], used)
-            used.add(nick.casefold())
-            data["accounts"].append((nick, None))
+        accounts = []
+        try:
+            for _ in range(data["count"]):
+                nick = choose_nick(data["ip"], data["port"], used)
+                used.add(nick.casefold())
+                accounts.append((nick, None))
+        except ValueError as exc:
+            await show_screen(update, str(exc), reply_markup=menu())
+            return
+        data["accounts"] = accounts
         await launch_accounts(update, context)
 
     else:
@@ -1636,7 +1643,11 @@ async def begin_slava_test(update, context):
     stop_messages(shared)
     bots(context).clear()
     shared.update(batch=secrets.token_hex(4), batch_total=1, batch_attempted=0, stop_launch=False)
-    nick = rakbot.random_nick(ip, port, set())
+    try:
+        nick = rakbot.random_story_nick(ip, port, set())
+    except ValueError as exc:
+        await show_screen(update, str(exc), reply_markup=menu())
+        return
     shared["launch_task"] = asyncio.create_task(run_slava_test(shared, update.effective_chat, ip, port, nick))
     await show_screen(update, f"Тест запущен: {ip}:{port}, один новый аккаунт, без прокси, автопрокачки и автосообщений. "
                       "После остановки пришлю последнее задание, этап и slava_test.json.", reply_markup=menu())
@@ -2020,6 +2031,7 @@ CBT2_WAVE_COOLDOWN_SEC = 2.0
 CBT2_WAVE_STAGGER_SEC = 0.025
 CBT2_WAVE_MAX_BACKOFF_SEC = 10.0
 CBT2_TRANSIENT_RETRY_LIMIT = 3
+STORY_NICK_RETRY_LIMIT = 3
 LAUNCH_TERMINAL_STATES = (
     "timeout", "closed", "error", "registration_required", "nickname_taken",
     "connection_failed", "disconnected", "stopped", "handshake_timeout",
@@ -2540,11 +2552,25 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
     if tutorial and not 1 <= len(accounts) <= slava_limit():
         raise ValueError("Invalid tutorial batch size")
     entries = shared["bots"]
+    used_story_nicks = {nick.casefold() for nick, _ in accounts} if tutorial else set()
     previous = progress.text
     concurrency = batch_launch_concurrency(ip, port, mode)
     last_publish_at = 0.0
     publish_backoff_until = 0.0
     publish_busy = False
+
+    def replacement_story_nick(entry, attempt, end_state):
+        if (not tutorial or shared["stop_launch"] or entry.get("entered") or entry.get("stop_requested")
+                or entry["mode"] != "auto" or entry.get("password") is not None
+                or attempt >= STORY_NICK_RETRY_LIMIT or end_state != "nickname_taken"):
+            return None
+        first = entry["nick"].partition("_")[0]
+        try:
+            nick = rakbot.random_story_nick(ip, port, used_story_nicks, first_name=first)
+        except ValueError:
+            return None
+        used_story_nicks.add(nick.casefold())
+        return nick
 
     async def publish(header="Поочерёдный запуск", *, force=True):
         nonlocal previous, last_publish_at, publish_backoff_until, publish_busy
@@ -2627,6 +2653,7 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
                 use_existing = bool(len(head) > 2 and head[2])
                 reuse_slot = head[3] if len(head) > 3 else None
                 transient_retries = int(head[4]) if len(head) > 4 else 0
+                nick_retries = int(head[5]) if len(head) > 5 else 0
                 launch_mode = "existing" if use_existing else mode
                 if stagger_idx > 0 and CBT2_WAVE_STAGGER_SEC > 0:
                     await asyncio.sleep(stagger_idx * CBT2_WAVE_STAGGER_SEC)
@@ -2665,7 +2692,7 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
                         logging.getLogger(__name__).error("RakBot launch failed: %s", type(exc).__name__)
                         wave_stats["transient_drops"] += 1
                         if transient_retries < CBT2_TRANSIENT_RETRY_LIMIT:
-                            pending.append((nick, password, use_existing, my_num, transient_retries + 1))
+                            pending.append((nick, password, use_existing, my_num, transient_retries + 1, nick_retries))
                             shared["batch_pending_count"] = len(pending)
                         return
                     entry = {
@@ -2681,6 +2708,7 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
                     loop = asyncio.get_running_loop()
                     deadline = loop.time() + 65.0
                     auth_since = None
+                    terminal_state = None
                     while not shared["stop_launch"] and process.poll() is None:
                         await publish(
                             f"🚀 Партия #{wave_no} ({wave_stats['entered']}/{wave_total} зашли 100%, ждём {len(active_connects)}): "
@@ -2710,6 +2738,7 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
                                     broadcast_manage(shared)
                                 break
                         elif state in LAUNCH_TERMINAL_STATES:
+                            terminal_state = state
                             await stop_process(entry)
                             break
                         if loop.time() >= deadline:
@@ -2719,7 +2748,14 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
                         await asyncio.sleep(0.25)
 
                     if not shared["stop_launch"] and not entry.get("entered"):
-                        end_state = read_state(entry)
+                        end_state = terminal_state or read_state(entry)
+                        replacement = replacement_story_nick(entry, nick_retries, end_state)
+                        if replacement:
+                            entry["queued_retry"] = True
+                            pending.append((replacement, None, False, my_num, 0, nick_retries + 1))
+                            shared["batch_pending_count"] = len(pending)
+                            await publish(f"Ник {nick} занят. Бот #{my_num} попробует фамилию {replacement.partition('_')[2]}.")
+                            return
                         is_transient = (
                             entry.get("launch_timeout")
                             or end_state in TRANSIENT_PRE_ENTRY_STATES
@@ -2740,6 +2776,7 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
                                     bool(entry.get("account_ready") or use_existing),
                                     my_num,
                                     transient_retries + 1,
+                                    nick_retries,
                                 ))
                                 shared["batch_pending_count"] = len(pending)
                 finally:
@@ -2932,38 +2969,50 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
                                   "Останови работающих ботов или добавь прокси через «🆓 Найти прокси»")
                 return
             proxy = slot["address"]
-            await publish(f"Подключение бота #{number} — {nick} ({slot['label']}), в пакете {len(accounts)} акк.")
-            if shared["stop_launch"]:
-                break
-            shared["batch_attempted"] = number
-            try:
-                process, status = await asyncio.to_thread(rakbot.launch, ip, port, nick, launch_mode, password, proxy, tutorial)
-            except Exception as exc:
-                logging.getLogger(__name__).error("RakBot launch failed: %s", type(exc).__name__)
-            else:
-                entry = {"process": process, "status": status, "nick": nick,
-                         "endpoint": f"{ip}:{port}", "proxy": bool(proxy),
-                         "proxy_slot": slot["address"], "proxy_label": slot["label"],
-                         "mode": launch_mode, "password": password, "tutorial_enabled": tutorial,
-                         "launch_pending": True}
-                entries[number] = entry
-                deadline = asyncio.get_running_loop().time() + 60
-                while not shared["stop_launch"] and process.poll() is None:
-                    await publish(f"Подключение бота #{number} — {nick}")
-                    state = read_state(entry)
-                    if state in ("authenticated", "submitted"):
-                        entry["entered"] = True
-                        entry["account_ready"] = True
+            for nick_retries in range(STORY_NICK_RETRY_LIMIT + 1):
+                await publish(f"Подключение бота #{number} — {nick} ({slot['label']}), в пакете {len(accounts)} акк.")
+                if shared["stop_launch"]:
+                    break
+                shared["batch_attempted"] = number
+                try:
+                    process, status = await asyncio.to_thread(rakbot.launch, ip, port, nick, launch_mode, password, proxy, tutorial)
+                except Exception as exc:
+                    logging.getLogger(__name__).error("RakBot launch failed: %s", type(exc).__name__)
+                    break
+                else:
+                    entry = {"process": process, "status": status, "nick": nick,
+                             "endpoint": f"{ip}:{port}", "proxy": bool(proxy),
+                             "proxy_slot": slot["address"], "proxy_label": slot["label"],
+                             "mode": launch_mode, "password": password, "tutorial_enabled": tutorial,
+                             "launch_pending": True}
+                    entries[number] = entry
+                    deadline = asyncio.get_running_loop().time() + 60
+                    terminal_state = None
+                    while not shared["stop_launch"] and process.poll() is None:
+                        await publish(f"Подключение бота #{number} — {nick}")
+                        state = read_state(entry)
+                        if state in ("authenticated", "submitted"):
+                            entry["entered"] = True
+                            entry["account_ready"] = True
+                            break
+                        if state in LAUNCH_TERMINAL_STATES:
+                            terminal_state = state
+                            await stop_process(entry)
+                            break
+                        if asyncio.get_running_loop().time() >= deadline:
+                            entry["launch_timeout"] = True
+                            await stop_process(entry)
+                            break
+                        await asyncio.sleep(1)
+                    entry.pop("launch_pending", None)
+                    end_state = terminal_state or read_state(entry)
+                    replacement = replacement_story_nick(entry, nick_retries, end_state)
+                    if replacement is None:
                         break
-                    if state in LAUNCH_TERMINAL_STATES:
-                        await stop_process(entry)
-                        break
-                    if asyncio.get_running_loop().time() >= deadline:
-                        entry["launch_timeout"] = True
-                        await stop_process(entry)
-                        break
-                    await asyncio.sleep(1)
-                entry.pop("launch_pending", None)
+                    await stop_process(entry)
+                    await publish(f"Ник {nick} занят. Бот #{number} попробует фамилию {replacement.partition('_')[2]}.")
+                    nick = replacement
+                    await asyncio.sleep(3)
             shared["batch_connecting_count"] = 0
             shared["batch_pending_count"] = len(pending)
             if not pending:

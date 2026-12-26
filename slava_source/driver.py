@@ -10,6 +10,7 @@ from samp.packets import PacketBuilder, RPCBuilder
 from samp.sync import PlayerSyncScheduler
 
 from story_routes import routes
+from story_shop import at_cashier
 from .scripts import tutorial
 
 STAGES = ("", "approach", "kiosk", "return_first", "parking", "enter_first", "start_engine",
@@ -64,6 +65,11 @@ class SourceStory:
         if name not in COMMANDS:
             return False
         with self.guard:
+            if name == "tutorial_pickup" and self.state["stage"] == 18:
+                if self.state["paused"] or not self.active or not at_cashier(self.api):
+                    return False
+                self.actions.tick_shop(self.api, "repair_buy", (), self.api.getbotposition(), True)
+                return True
             result = self.callbacks["OnCommand"](name, "")
             if name == "tutorial_pause":
                 self.brake()
@@ -201,7 +207,7 @@ class SourceStory:
         self.handled.add(stage)
         if stage in (3, 4, 29):
             self.command("tutorial_interact")
-        elif stage in (8, 10, 16, 17, 18, 19, 24):
+        elif stage in (8, 10, 16, 17, 19, 24):
             if stage == 8:
                 return  # The source arms cashier retries on the quest event.
             before = self.state["repeat_pickup_count"]
@@ -249,7 +255,8 @@ class SourceStory:
             return "Машина · маршрут завершён, жду задание"
         return f"Машина · {tutorial.GOALS[n-1]} · ×{tutorial.SPEED}"
 
-    def tick(self, *, ready, frozen, kiosk, icons, labels, checkpoint, npc=False):
+    def tick(self, *, ready, frozen, kiosk, icons, labels, checkpoint, npc=False,
+             repair_current=lambda: True):
         with self.guard:
             s = self.state
             if not ready or s["paused"]:
@@ -278,8 +285,17 @@ class SourceStory:
                 return "Финальная награда получена"
             if n in (0, 1):
                 return self.status
-            if api.getbotsyncstate() == "onfoot" and n in (8, 18, 29):
+            if api.getbotsyncstate() == "onfoot" and n in (8, 29):
                 self.callbacks["OnPacketSAMPReceive"]({"body": PacketBuilder.player_sync(api.session.players.bot)})
+            if n == 18 and not npc and at_cashier(api):
+                dialog = api.GetDialog()
+                if self.actions.pending_dialog(dialog):
+                    self.actions.tick_dialog(api, key, dialog, current=repair_current)
+                    return self.actions.status
+                if self.active and api.getbottargetposition() is None:
+                    self.actions.tick_shop(api, key, labels, api.getbotposition(), True,
+                                           current=repair_current)
+                    return self.actions.status
             if not self.active:
                 self.walk.stop(api)
                 if self.kiosk:

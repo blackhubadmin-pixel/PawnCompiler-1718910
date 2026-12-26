@@ -198,13 +198,36 @@ class SourceTest(unittest.TestCase):
     def test_second_shop_and_mine_job(self):
         self.player.set_onfoot()
         self.player.interior = 1
-        self.player.update_position(1547.13, 414.24, 1001.04)
-        self.quest(18)
-        self.driver.rpc(RPC.CREATE_PICKUP, struct.pack('<iiifff', 201, 1, 1, *self.player.get_position()))
-        self.dialog("Магазин 24/7", "6. Ремонтный набор")
-        for _ in range(10):
-            self.tick(.31)
-        self.assertEqual(self.sent(10), [dict(r=1, i="6. Ремонтный набор", l=5)])
+        self.player.update_position(1546.90, 415.00, 1001.04)
+        self.sync.enabled = True
+        self.api.GetDialog = Mock(return_value=None)
+        self.api.getallpickups = Mock(return_value={1000: dict(
+            model_id=1314, spawn_type=23, x=1547.15, y=414.35, z=1001.04)})
+        self.api.SendPickup = Mock(return_value=True)
+        self.api.pickup_interact = Mock(return_value=True)
+        self.api.SendDialogResponse = Mock(return_value=True)
+        with patch("story_actions.time", self.clock):
+            self.quest(18)
+            self.api.SendPickup.assert_called_once_with(1000)
+            self.tick(1.2)
+            target = self.api.getbottargetposition()
+            if target:
+                self.player.update_position(*target)
+                self.api.StopMoveToCoord()
+            self.tick(4)
+            self.api.pickup_interact.assert_called_once_with(1000)
+            self.api.SendDialogResponse.assert_not_called()
+            dialog = dict(dialog_id=9, dialog_style=2, dialog_title="Магазин 24/7",
+                          dialog_info="Аптечка\nРемонтный набор", dialog_button1="Купить", dialog_button2="Назад")
+            self.api.GetDialog.return_value = dialog
+            self.driver.actions.shop_dialog_shown(
+                "repair_buy", 9, 2, dialog["dialog_title"], dialog["dialog_info"], "Купить", "Назад", api=self.api)
+            self.tick(5)
+            self.api.SendDialogResponse.assert_not_called()
+            self.tick(.7)
+            self.tick(10)
+            self.api.SendDialogResponse.assert_called_once_with(r=1, l=1)
+            self.quest(19)
         self.player.interior = 3
         self.player.update_position(540.21, 515.75, 1000.31)
         self.quest(24)
