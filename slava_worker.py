@@ -1558,18 +1558,12 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                     if archive.state["paused"]:
                         approach.tick(bot.api, spawn=spawn_number, enabled=True, pause="Пауза сюжета")
 
-                    def repair_current():
-                        return (menus.stage == "repair_buy" and not story_disconnected
-                                and bot.session.connected and not manual_control_pending()
-                                and not (tutorial_npc or npc_keys))
-
                     archive.status = archive.tick(
                         ready=(bot.session.connected and not story_disconnected and not manual
                                and tutorial_walk_state != "manual_stage"
                                and auth_state in ("authenticated", "submitted")),
                         frozen=frozen, kiosk=kiosk_run, icons=dict(map_icons), labels=list(nearby_labels),
-                        checkpoint=checkpoint, npc=bool(tutorial_npc or npc_keys),
-                        repair_current=repair_current)
+                        checkpoint=checkpoint, npc=bool(tutorial_npc or npc_keys))
                     modal = archive.state["paused"] or archive.state["stage"] > 1
                 routed = tutorial and not modal and update_approach(bot.api, auth_state, manual)
                 drive_busy = video_busy = at_recorded_stop = can_move = walking_back = False
