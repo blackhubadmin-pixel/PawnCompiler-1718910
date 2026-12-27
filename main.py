@@ -1462,6 +1462,8 @@ async def accept_password(update, context, password):
 async def launch_accounts(update, context):
     data = context.user_data
     tutorial = data["mode"] == "slava"
+    if tutorial and update.effective_chat.type != "private":
+        return
     limit = slava_limit() if tutorial else max_bots()
     if running(context) or not 1 <= data["count"] <= limit or len(data["accounts"]) != data["count"]:
         data.clear()
@@ -1576,12 +1578,12 @@ async def run_slava_test(shared, chat, ip, port, nick):
                 if shared["stop_launch"]:
                     result = "cancelled"
                     break
-                if process.poll() is not None:
-                    result = "process_exited"
-                    break
                 stage = details.get("tutorial")
                 if stage in ("failed", "completed"):
                     result = stage
+                    break
+                if process.poll() is not None:
+                    result = "process_exited"
                     break
                 character = details.get("character") or {}
                 position = character.get("position")
@@ -2548,6 +2550,31 @@ def batch_launch_concurrency(ip, port, mode):
     return 1
 
 
+async def send_story_batch_report(progress, entries, ip, port):
+    if getattr(getattr(progress, "chat", None), "type", None) != "private":
+        return
+    accounts = []
+    seen = set()
+    for entry in entries.values():
+        reward = read_status(entry).get("story_reward")
+        nick = entry["nick"]
+        if not reward or nick.casefold() in seen:
+            continue
+        account = read_bot_account(entry)
+        password = account.get("password")
+        if account.get("nick") != nick or not isinstance(password, str) or not password:
+            continue
+        seen.add(nick.casefold())
+        accounts.append({"ip": ip, "port": port, "nick": nick, "password": password, **reward})
+    document = BytesIO(json.dumps(accounts, ensure_ascii=False, indent=2).encode("utf-8"))
+    try:
+        await progress.reply_document(document=document, filename="slava_completed.json",
+                                      caption=f"Дядя Слава · завершено аккаунтов: {len(accounts)}",
+                                      protect_content=True)
+    except TelegramError as exc:
+        logging.getLogger(__name__).error("Slava report delivery failed: %s", type(exc).__name__)
+
+
 async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
     if tutorial and not 1 <= len(accounts) <= slava_limit():
         raise ValueError("Invalid tutorial batch size")
@@ -2867,7 +2894,10 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
                             or (target and item.get("spawn_ok_target") != target)):
                         continue
                     dead = item["process"].poll() is not None
-                    retryable = item.get("entered") or read_state(item) == "server_loading"
+                    state = read_state(item)
+                    if tutorial and state == "stopped":
+                        continue
+                    retryable = item.get("entered") or state == "server_loading"
                     if retryable and dead and not item.get("requeued"):
                         item["requeued"] = True
                         pending.append((item["nick"], item.get("password"), True))
@@ -3026,6 +3056,8 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
         shared["batch_connecting_count"] = 0
         shared["batch_queue_settled"] = True
         accounts.clear()
+        if tutorial:
+            await send_story_batch_report(progress, entries, ip, port)
 
 
 async def cancel_launch(shared):
@@ -3109,20 +3141,21 @@ def bot_keyboard(context, number, entry):
     return keyboard(rows)
 
 
+def read_bot_account(entry):
+    account = getattr(entry.get("process"), "account_snapshot", None)
+    if not isinstance(account, dict):
+        try:
+            account = json.loads(entry["status"].with_name("account.json").read_text())
+        except (OSError, ValueError, AttributeError, KeyError):
+            return {}
+    return account if isinstance(account, dict) else {}
+
+
 def format_private_status(number, entry):
     headings = ("🤖 Бот #", "🌐 Подключение", "📚 Дядя Слава", "💎 Автопрокачка CBT2", "👤 Персонаж", "🔎")
     text = "\n".join(f"<b>{escape(line)}</b>" if line.startswith(headings) else escape(line)
                      for line in format_status(number, entry).splitlines())
-    proc = entry.get("process")
-    mem_account = getattr(proc, "account_snapshot", None)
-    if isinstance(mem_account, dict):
-        account = mem_account
-    else:
-        try:
-            account = json.loads(entry["status"].with_name("account.json").read_text())
-        except (OSError, ValueError, AttributeError):
-            account = {}
-
+    account = read_bot_account(entry)
     password = account.get("password")
     if account.get("nick") != entry["nick"] or not isinstance(password, str) or not password:
         password_line = "Пароль: недоступен"
