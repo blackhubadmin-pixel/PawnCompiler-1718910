@@ -345,7 +345,13 @@ class SourceTest(unittest.TestCase):
         self.screen(73, bcc=1)
         self.tick(1.5)
         self.assertEqual(self.sent(73), [dict(cs=2,t=2,type=1),dict(bt1=[11],t=3),dict(d=1,t=4)])
-        self.screen(13,o=1,i="Получено 20000")
+        self.screen(13, o=1, i="Получено 20.000 ₽")
+        self.assertFalse(self.driver.progress()["completed"])
+        self.driver.money_added(100, 300)
+        self.tick()
+        self.assertFalse(self.driver.progress()["completed"])
+        self.driver.money_added(20_000, 20_300)
+        self.tick()
         self.assertTrue(self.driver.progress()["completed"])
 
 
@@ -426,6 +432,22 @@ class SharedWorkerTest(unittest.TestCase):
                               [reply["json"] for reply in replies if reply["interface_id"] == 10])
                 session._emit_callback("onQuestTask", tutorial.GOALS[18])
                 await_status(first_status, lambda data: data.get("tutorial_stage") == 19)
+                self.assertEqual(first.account_snapshot["password"], "444444")
+                session._emit_callback("onQuestTask", tutorial.GOALS[29])
+                await_status(first_status, lambda data: data.get("tutorial_stage") == 30)
+                session.players.bot.money = 200
+                money_rpc = {"type": "rpc", "parsed_payload": {"state": "give_player_money", "amount": 20_000}}
+                session.players.process_packet(money_rpc)
+                self.assertEqual(session.api.getbotmoney(), 20_200)
+                session._emit_callback("OnSetMoney", 20_000)
+                time.sleep(.15)
+                self.assertIsNone(first.poll())
+                session._emit_callback("onReceiveJSON", 13, {"o": 1, "i": "Получено 20 000 ₽"}, key=13)
+                final = await_status(first_status, lambda data: data.get("story_reward"))
+                self.assertEqual(first.wait(timeout=4), 0)
+                self.assertEqual(final["state"], "stopped")
+                self.assertEqual(final["story_reward"], {"amount": 20_000, "balance_after": 20_200})
+                self.assertIsNone(handles[1][0].poll())
             finally:
                 for handle, _ in handles:
                     handle.terminate()
