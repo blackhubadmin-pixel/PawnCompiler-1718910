@@ -1,6 +1,7 @@
 """Small, opt-in tutorial driver for the RakSAMP relay."""
 
 import os
+import re
 from bisect import bisect_right
 import math
 import struct
@@ -82,6 +83,8 @@ def setup(api, events):
              "onfoot_pos": None, "near_pickup_since": 0.0,
              "shop_notice_due": 0.0, "shop_status_due": 0.0,
              "shop_status_count": 0, "medkit_sent_at": 0.0,
+             "repair_reply": None, "repair_due": 0.0, "repair_log_at": 0.0,
+             "repair_menu": "не получено",
              "medkit_hint_seen": False, "medkit_wait_reported": False,
              "skip_trip_due": 0.0, "skip_trip_accepted": False,
              "skip_warp_due": 0.0, "lost_car_since": 0.0, "lost_car_fallback": False,
@@ -136,7 +139,59 @@ def setup(api, events):
             return True
         return False
 
+    def tick_repair():
+        now = time.monotonic()
+        if state["repair_reply"] and now >= state["repair_due"]:
+            data = state["repair_reply"]
+            state["repair_reply"] = None
+            if api.send_br_interface(10, data, reliability=BrRel.RELIABLE, ordering_channel=0) is False:
+                api.log("[REPAIR] stage=18 · клиент отклонил отправку выбора")
+                state["repair_menu"] = "отправка отклонена"
+                state["repeat_pickup"] = True
+                return
+            state["medkit_sent_at"] = now
+            state["repair_log_at"] = now + 10
+            api.log("[TUTORIAL] repair purchase sent stage=18")
+        elif state["repair_log_at"] and now >= state["repair_log_at"]:
+            state["repair_log_at"] = 0.0
+            if state["medkit_sent_at"]:
+                api.log("[REPAIR] stage=18 · выбор отправлен, сервер ещё не выдал этап 19")
+            else:
+                api.log(f"[REPAIR] stage=18 · меню: {state['repair_menu']} · pickup={state['repeat_pickup_count']}")
+
+    def read_repair_dialog(dialog):
+        if not dialog or dialog.get("dialog_id") in (None, -1, 65535):
+            state["repair_reply"] = None
+            state["repeat_pickup"] = True
+            return
+        title = re.sub(r"\{[0-9a-f]{6}\}", "", dialog["dialog_title"], flags=re.I)
+        style = dialog["dialog_style"]
+        if "магазин 24/7" not in title.casefold() or style not in (2, 4, 5):
+            state["repair_reply"] = None
+            state["repair_menu"] = "получен другой диалог"
+            return
+        rows = dialog["dialog_info"].splitlines()[int(style == 5):]
+        matches = []
+        for slot, row in enumerate(rows):
+            text = re.sub(r"\{[0-9a-f]{6}\}", "", row.split("\t", 1)[0], flags=re.I).strip()
+            name = re.sub(r"^\d+[.)]\s*", "", text)
+            if name.casefold() == "ремонтный набор":
+                matches.append({"r": 1, "i": text, "l": slot})
+        if len(matches) != 1:
+            state["repair_reply"] = None
+            state["repair_menu"] = f"список получен, совпадений по товару: {len(matches)}"
+            api.log(f"[REPAIR] stage=18 · {state['repair_menu']}")
+            return
+        if state["repair_reply"] != matches[0]:
+            state["repair_reply"] = matches[0]
+            state["repair_due"] = time.monotonic() + 1.42
+            api.log(f"[REPAIR] stage=18 · ремкомплект найден, строка {matches[0]['l'] + 1}")
+        state["repair_menu"] = "ремкомплект найден"
+        state["repeat_pickup"] = False
+
     def on_packet(event):
+        if state["stage"] == 18 and not state["paused"]:
+            tick_repair()
         send_repeat_pickup()
         if state["reward_cleanup_due"] and time.monotonic() >= state["reward_cleanup_due"]:
             state["reward_cleanup_due"] = 0.0
@@ -171,7 +226,7 @@ def setup(api, events):
             api.log("[TUTORIAL] reward screen requested")
         if state["reply"] and not state["paused"] and time.monotonic() >= state["due"]:
             gui, data, label, stage = state["reply"]
-            if label in ("medkit purchase", "repair purchase") and state["repeat_pickup_count"] < 5:
+            if label == "medkit purchase" and state["repeat_pickup_count"] < 5:
                 state["due"] = time.monotonic() + 0.3
             else:
                 state["reply"] = None
@@ -184,7 +239,7 @@ def setup(api, events):
                 if label == "level up notice" and state["final_exp_notice"]:
                     state["final_exp_notice"] = False
                     schedule(13, {"c": 13, "t": 1, "s": -1, "b": 2}, 0.5, "final exp notice")
-                if label in ("medkit purchase", "repair purchase"):
+                if label == "medkit purchase":
                     state["medkit_sent_at"] = time.monotonic()
                 if label == "mine job accept":
                     state["repeat_pickup"] = False
@@ -222,8 +277,14 @@ def setup(api, events):
                 matches = [i for i, name in enumerate(GOALS, 1) if name == goal]
                 if not matches:
                     matches = [i for i, name in enumerate(GOALS, 1) if name in goal]
+                previous_stage = state["stage"]
                 state["stage"] = next((i for i in matches if i > state["stage"]), matches[0] if matches else 0)
                 state["goal"] = goal
+                if previous_stage == 18 and state["stage"] == 19:
+                    api.log("[REPAIR] сервер выдал этап 19")
+                state["repair_reply"] = None
+                state["repair_menu"] = "не получено"
+                state["repair_log_at"] = time.monotonic() + 10 if state["stage"] == 18 else 0.0
                 if not (state["reply"] and state["reply"][2] == "hint close"):
                     state["reply"] = None
                 state["repeat_pickup"] = state["stage"] == 8
@@ -389,6 +450,7 @@ def setup(api, events):
         now = time.monotonic()
         if (not state["repeat_pickup"] or state["stage"] not in (8, 10, 16, 17, 18, 19, 24) or state["paused"]
                 or (state["stage"] in (8, 18) and state["medkit_sent_at"])
+                or (state["stage"] == 18 and state["repair_reply"])
                 or state["repeat_pickup_count"] >= (6 if state["stage"] == 24 else 30)
                 or now - state["repeat_pickup_last"] < 0.3):
             return
@@ -421,15 +483,16 @@ def setup(api, events):
             dialog = parse_show_dialog(payload)
             if dialog and "Вызов транспорта" in dialog["dialog_title"]:
                 schedule(10, {"r": 1, "i": "1.", "l": 0}, 0.8, "tutorial car")
-        elif rpc_id == BrRpc.SCR_DIALOG_BOX and state["stage"] in (8, 18) and not state["medkit_sent_at"]:
+        elif rpc_id == BrRpc.SCR_DIALOG_BOX and state["stage"] == 18 and not state["medkit_sent_at"]:
+            read_repair_dialog(parse_show_dialog(payload))
+        elif rpc_id == BrRpc.SCR_DIALOG_BOX and state["stage"] == 8 and not state["medkit_sent_at"]:
             dialog = parse_show_dialog(payload)
-            item = "2. Аптечка" if state["stage"] == 8 else "6. Ремонтный набор"
+            item = "2. Аптечка"
             if dialog and "Магазин 24/7" in dialog["dialog_title"] and item in dialog["dialog_info"]:
-                if state["stage"] == 8:
-                    state["shop_notice_due"] = time.monotonic() + 0.36
+                state["shop_notice_due"] = time.monotonic() + 0.36
                 state["repeat_pickup"] = True
-                schedule(10, {"r": 1, "i": item, "l": 1 if state["stage"] == 8 else 5},
-                         1.42, "medkit purchase" if state["stage"] == 8 else "repair purchase")
+                schedule(10, {"r": 1, "i": item, "l": 1},
+                         1.42, "medkit purchase")
                 send_repeat_pickup()
         elif rpc_id == BrRpc.SCR_DIALOG_BOX and state["stage"] == 16:
             dialog = parse_show_dialog(payload)
