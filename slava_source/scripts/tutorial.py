@@ -31,8 +31,6 @@ GOALS = (
     "Нажми [Получить], чтобы открыть свой подарок",
 )
 
-FUEL_START_DISTANCE = 2.0
-
 # ponytail: This captures the shop state from the phone trace; other interiors need their own observed state.
 SHOP_STATUS = bytes.fromhex(
     "0200000009000000070000005777000003000000577700000500000057770000"
@@ -78,6 +76,7 @@ def setup(api, events):
              "pickups": {}, "route_start": 0.0, "route_index": -1,
              "stage7_call_sent": False,
              "route_vehicle": 0, "route_skip": False, "route_done": False,
+             "styling_exited": False,
              "fuel_route_complete": False,
              "route_log": 0.0, "paused_at": 0.0, "repeat_pickup": False,
              "repeat_pickup_last": 0.0, "repeat_pickup_count": 0,
@@ -521,8 +520,10 @@ def setup(api, events):
         elif rpc_id == BrRpc.SCR_SET_INTERIOR and state["stage"] == 12:
             if payload == b"\x01" and state["route_done"]:
                 state["route_skip"] = True
+                state["styling_exited"] = False
                 api.log("[TUTORIAL] styling interior entered; vehicle route released")
             elif payload == b"\x00" and state["route_skip"]:
+                state["styling_exited"] = True
                 api.log("[TUTORIAL] styling interior exited")
         return False
 
@@ -574,12 +575,8 @@ def setup(api, events):
             start_pos = struct.unpack_from("<3f", route[0][1], 25)
             car_pos = struct.unpack_from("<3f", body, 25)
             distance = math.dist(start_pos, car_pos)
-            # The next goal may arrive while the native vehicle still reports
-            # the position at the styling entrance. Keep waiting for the
-            # server position or the local driveway approach.
-            if route_stage == 13 and distance > FUEL_START_DISTANCE:
-                return False
-            stale_after_transition = ((route_stage == 15 and state["fuel_route_complete"])
+            stale_after_transition = ((route_stage == 13 and state["styling_exited"])
+                                      or (route_stage == 15 and state["fuel_route_complete"])
                                       or (route_stage in (22, 29) and now >= state["skip_warp_due"] > 0))
             if distance > 5 and not stale_after_transition:
                 if route_stage not in (22, 29):

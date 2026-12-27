@@ -1,7 +1,6 @@
 """Offline checks for the supplied archive using the pinned client and no sockets."""
 import hashlib
 import json
-import math
 from pathlib import Path
 import os
 import struct
@@ -310,46 +309,6 @@ class SourceTest(unittest.TestCase):
         self.quest(10)
         self.tick(.4)
         self.assertEqual(self.sent(33)[-1], dict(t=16))
-
-    def test_fuel_route_approaches_from_previous_garage_stop(self):
-        styling_stop = self.at(12, -1)
-        fuel_start = self.at(13, 0)
-        self.assertAlmostEqual(math.dist(styling_stop, fuel_start), 20.8, places=1)
-        self.player.update_position(*styling_stop)
-        self.quest(12)
-
-        self.api.MoveToCoord = Mock(return_value=7)
-        self.player.interior = 1
-        self.quest(13)
-        self.api.MoveToCoord.assert_not_called()
-
-        self.player.interior = 0
-        self.tick()
-        self.api.MoveToCoord.assert_called_once()
-        self.assertEqual(self.api.MoveToCoord.call_args.args, fuel_start)
-        self.assertEqual(self.api.MoveToCoord.call_args.kwargs["mode"], "vehicle")
-        self.driver.advance()
-        self.assertFalse(self.state["route_start"])
-        self.assertFalse(self.state["route_skip"])
-
-        self.player.update_position(*fuel_start)
-        self.driver.advance()
-        self.assertTrue(self.state["route_start"])
-        self.assertEqual(self.state["route_vehicle"], 9)
-        self.assertEqual(self.state["route_index"], 0)
-
-    def test_fuel_route_waits_for_position_off_driveway(self):
-        x, y, z = self.at(12, -1)
-        self.player.update_position(x, y + 15, z)
-        self.api.MoveToCoord = Mock(return_value=7)
-        self.quest(13)
-        self.driver.advance()
-        self.api.MoveToCoord.assert_not_called()
-        self.assertFalse(self.state["route_skip"])
-
-        self.player.update_position(*self.at(13, 0))
-        self.driver.advance()
-        self.assertTrue(self.state["route_start"])
 
     def test_hints_kiosk_styling_fuel_mine_and_gift(self):
         self.quest(2)

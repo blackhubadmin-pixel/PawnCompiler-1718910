@@ -12,7 +12,6 @@ from pathlib import Path
 from game_interaction import CONTEXT_INTERACTION, InteractionReply, nearby_interaction_points, sync_standing
 from transport_diagnostics import TutorialTransportDiagnostics
 from story_guard import StoryGuard, skip_label
-from story_followup import StoryFollowup
 from story_actions import StoryActions, dialog_choice, foreman_answer, ITEM_TASKS, BUY_TASKS
 from story_interfaces import StoryMenus
 from story_transport import BOARDING, ENTER_CAR, StoryTransport
@@ -137,7 +136,6 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
         source_story = os.environ.get("RAKBOT_SLAVA_ENGINE", "source") != "legacy"
     source_story = story_mode and source_story
     archive = None
-    followup = None
     story_started = False
     story_guard = StoryGuard(allow_kiosk_start=mode == "existing") if story_mode else None
     story_actions = StoryActions.load(levelup_story=story_mode) if tutorial else None
@@ -307,7 +305,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("OnSetMoney", sync=True)
     def on_money(api, amount):
-        if archive and followup is None and amount == 20_000:
+        if archive and amount == 20_000:
             archive.money_added(amount, api.getbotmoney())
 
     @emitter.on("OnGameText", sync=True)
@@ -600,7 +598,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                 tutorial_seen = True
 
             tutorial_task = task
-            if archive and followup is None and task_key:
+            if archive and task_key:
                 archive.quest(task, menus.stage)
 
     def safe_interface_value(value, depth=0):
@@ -637,7 +635,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("onReceiveRPC", sync=True)
     def on_unknown_rpc(api, rpc_id, payload):
-        if archive and followup is None:
+        if archive:
             archive.rpc(rpc_id, payload)
         if not tutorial or type(rpc_id) is not int or rpc_id in RPC_PARSERS:
             return
@@ -695,10 +693,8 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             data = {"items": data}
         if interface_id == InterfaceID.AUTH or not isinstance(data, dict):
             return
-        if followup is not None:
-            followup.observe(interface_id, data)
         if archive:
-            if followup is None and interface_id != InterfaceID.QUEST_TASK:
+            if interface_id != InterfaceID.QUEST_TASK:
                 archive.screen(interface_id, data)
         elif story_mode:
             mine_adapter.receive(api, interface_id, data)
@@ -1564,20 +1560,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                                 shop_visit.note(line)
                 waiting_guide = story_mode and menus.shop_guide_pending
                 modal = waiting_guide or (prompt is not None and prompt.kind in ("guide", "call"))
-                if followup is not None:
-                    try:
-                        followup.tick(
-                            bot.api, time.monotonic(),
-                            ready=bot.session.connected and not manual and not archive.state["paused"]
-                            and auth_state in ("authenticated", "submitted"),
-                            frozen=frozen, icons=dict(map_icons),
-                        )
-                    except (ValueError, RuntimeError) as exc:
-                        followup.route.stop(bot.api)
-                        followup.pause(str(exc))
-                    archive.status = followup.status
-                    modal = True
-                elif archive:
+                if archive:
                     if archive.state["paused"]:
                         approach.tick(bot.api, spawn=spawn_number, enabled=True, pause="Пауза сюжета")
 
@@ -2173,11 +2156,10 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                         with lock:
                             nearby_pickups = []
                             pickup_scan = {"state": "error", "error": type(exc).__name__}
-                if archive and followup is None and archive.verified_reward():
-                    scheduler.driver = None
-                    followup = StoryFollowup(time.monotonic())
-                    tutorial_trace.append("Дядя Слава · выплата 20 000 ₽ подтверждена, продолжаю игру")
-                    archive.status = followup.status
+                if archive and archive.verified_reward():
+                    tutorial_trace.append("Дядя Слава · сервер подтвердил выплату 20 000 ₽, завершаю работу")
+                    report("stopped")
+                    return 0
                 report(auth_state)
             elif bot.session.is_handshake_recovery_pending():
                 report("connecting")
@@ -2199,10 +2181,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                                                            "medkit_buy", "medkit_use", "exit_shop",
                                                            "repair_buy", "exit_second_shop"}):
                 moving = True
-            if followup is not None:
-                delay = 0.2 if followup.stage not in ("paused", "done") else 1.0
-            else:
-                delay = 0.05 if mine_poll or archive else 0.1 if moving else 1
+            delay = 0.05 if mine_poll or archive else 0.1 if moving else 1
             if handle is None:
                 time.sleep(delay)
             else:

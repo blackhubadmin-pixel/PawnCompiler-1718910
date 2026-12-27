@@ -14,7 +14,6 @@ from samp.packets import PacketBuilder, RPCBuilder
 from samp.sync import PlayerSyncScheduler
 
 from game_interaction import CONTEXT_INTERACTION, sync_standing
-from slava_routes import segment_distance
 from story_routes import routes
 from story_shop import COUNTER_REACH, MEDKIT_COUNTER, repair_counter
 from .scripts import tutorial
@@ -84,7 +83,6 @@ class SourceStory:
         self.callbacks = {}
         self.state, self.tracks = bind_tutorial(self)
         self.route_stage = None
-        self.fuel_approach_move = None
         self.hired = False
         self.reward_credit = None
         self.repair_menu_requested = False
@@ -112,7 +110,6 @@ class SourceStory:
         with self.guard:
             result = self.callbacks["OnCommand"](name, "")
             if name == "tutorial_pause":
-                self._stop_fuel_approach()
                 self.brake()
                 self.walk.stop(self.api)
                 self.transport.stop_return(self.api)
@@ -187,15 +184,9 @@ class SourceStory:
         with self.guard:
             s = self.state
             if (not self.active or s["paused"] or not self.transport.driving_assigned(self.api)
-                    or self.api.getbotinterior() != 0):
+                    or self.api.getbotinterior() != 0 or self.api.getbottargetposition() is not None):
                 return
             player = self.api.session.players.bot
-            if s["stage"] == 13 and self.fuel_approach_move is not None:
-                start = struct.unpack_from("<3f", self.tracks[13][0][1], 25)
-                if math.dist(start, player.get_position()) <= tutorial.FUEL_START_DISTANCE:
-                    self._stop_fuel_approach()
-            if self.api.getbottargetposition() is not None:
-                return
             if s["skip_trip_due"]:
                 self.brake()
                 return
@@ -322,42 +313,8 @@ class SourceStory:
             self.walk.key = None
             self.foot_return = True
 
-    def _stop_fuel_approach(self):
-        movement, self.fuel_approach_move = self.fuel_approach_move, None
-        if movement is not None:
-            self.api.StopMoveToCoord(movement_id=movement)
-
-    def _fuel_approach(self):
-        api = self.api
-        if api.getbotinterior() != 0:
-            return "АЗС · жду выезда из стайлинг-центра"
-        target = struct.unpack_from("<3f", self.tracks[13][0][1], 25)
-        position = api.getbotposition()
-        if math.dist(position, target) <= tutorial.FUEL_START_DISTANCE:
-            return None
-        # The preceding route ends on the same garage driveway. Restrict
-        # native movement to that small connector before starting the road leg.
-        garage = struct.unpack_from("<3f", self.tracks[12][-1][1], 25)
-        if segment_distance(position, garage, target) > 3:
-            return "АЗС · жду машину на выезде из стайлинг-центра"
-        if api.getbottargetposition() is not None:
-            return "АЗС · подъезжаю к началу маршрута"
-        if self.fuel_approach_move is not None:
-            return "АЗС · подъезд прерван, жду позицию у выезда"
-        self.fuel_approach_move = api.MoveToCoord(
-            *target, mode="vehicle", coord_delay=1.1, randomization=0,
-            completion_distance=.6, accel_time=.2, brake_time=.25,
-            movement_keys_mode="always:8", movement_direction_control=(True, True, 0),
-            stop_on_dialog=True,
-        )
-        return "АЗС · подъезжаю к началу маршрута"
-
     def _vehicle(self, n):
         s = self.state
-        if n == 13 and not s["route_start"] and not s["route_skip"]:
-            approach = self._fuel_approach()
-            if approach is not None:
-                return approach
         if self.skip_sent and not s["skip_trip_accepted"]:
             if time.monotonic() - self.skip_sent > 15:
                 return "Машина · сервер не подтвердил перенос за 15 с"
@@ -416,7 +373,6 @@ class SourceStory:
         with self.guard:
             s = self.state
             if not ready or s["paused"]:
-                self._stop_fuel_approach()
                 if self.active:
                     self.brake()
                     self.walk.stop(self.api)
@@ -427,8 +383,6 @@ class SourceStory:
             n = s["stage"]
             key = STAGES[n]
             if self.last != n:
-                if n != 13:
-                    self._stop_fuel_approach()
                 if self.kiosk and self.kiosk is not kiosk:
                     self.kiosk.stop(self.api)
                 self.last, self.kiosk = n, kiosk
@@ -443,7 +397,6 @@ class SourceStory:
             api = self.api
             enabled = frozen is False and not npc and bool(n)
             if self.active and not enabled:
-                self._stop_fuel_approach()
                 self.brake()
             self.active = enabled
             if s["final_reward_seen"]:
@@ -461,7 +414,6 @@ class SourceStory:
             if self.transport.driving_assigned(api):
                 self.walk.stop(api)
                 return self._vehicle(n)
-            self._stop_fuel_approach()
             if api.getbotsyncstate() != "onfoot":
                 return "Сюжет · жду место водителя"
             if n == 2 and kiosk:
