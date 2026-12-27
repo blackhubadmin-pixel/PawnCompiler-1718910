@@ -1527,6 +1527,7 @@ async def run_slava_test(shared, chat, ip, port, nick):
 
     last_task = last_stage = None
     entered_world = False
+    left_online = False
     last_failure = None
 
     result = "timeout"
@@ -1608,22 +1609,27 @@ async def run_slava_test(shared, chat, ip, port, nick):
     finally:
         if entry is not None:
             capture()
-            try:
-                await stop_process(entry)
-            except Exception as exc:
-                result += ":stop_error:" + type(exc).__name__
-            capture()
+            left_online = (result == "completed" and not shared["stop_launch"]
+                           and entry["process"].poll() is None)
+            if not left_online:
+                try:
+                    await stop_process(entry)
+                except Exception as exc:
+                    result += ":stop_error:" + type(exc).__name__
+                capture()
         if result == "process_exited":
             if last_failure:
                 result = last_failure["code"]
             elif snapshots and snapshots[-1]["status"].get("state") in LAUNCH_TERMINAL_STATES:
                 result = snapshots[-1]["status"]["state"]
         report = {"test": "slava", "last_task": last_task, "last_stage": last_stage,
-                  "entered_world": entered_world, "failure": last_failure,
+                  "entered_world": entered_world, "left_online": left_online, "failure": last_failure,
                   "started": started, "result": result, "snapshots": snapshots}
         document = BytesIO(json.dumps(report, ensure_ascii=False, indent=2).encode())
         caption = (f"Тест Дяди Славы · {result}\nЗадание — {str(last_task or 'не получено')[:240]}"
                    f"\nЭтап — {last_stage or 'не получен'}")
+        if left_online:
+            caption += "\nБот остаётся онлайн и продолжает игру."
         await chat.send_document(document=document, filename="slava_test.json", caption=caption)
 
 
@@ -1652,7 +1658,7 @@ async def begin_slava_test(update, context):
         return
     shared["launch_task"] = asyncio.create_task(run_slava_test(shared, update.effective_chat, ip, port, nick))
     await show_screen(update, f"Тест запущен: {ip}:{port}, один новый аккаунт, без прокси, автопрокачки и автосообщений. "
-                      "После остановки пришлю последнее задание, этап и slava_test.json.", reply_markup=menu())
+                      "Пришлю последнее задание, этап и slava_test.json. После успешного обучения бот останется в игре.", reply_markup=menu())
 
 
 def format_cbt2_upgrade_log(cbt2_info: dict | None, *, max_trace: int | None = None) -> str:
