@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6,6 +7,31 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import main
+
+
+class StoryCompletionReport(unittest.IsolatedAsyncioTestCase):
+    async def test_report_contains_only_verified_accounts_and_goes_to_private_chat(self):
+        def entry(nick, reward):
+            return {"nick": nick, "process": SimpleNamespace(
+                status_snapshot={"story_reward": reward},
+                account_snapshot={"nick": nick, "password": "444444"},
+            )}
+
+        reward = {"amount": 20_000, "balance_after": 20_200}
+        entries = {1: entry("Story_Done", reward), 2: entry("Story_Waiting", None),
+                   3: entry("Story_Done", reward)}
+        progress = SimpleNamespace(chat=SimpleNamespace(type="group"), reply_document=AsyncMock())
+        await main.send_story_batch_report(progress, entries, "192.0.2.1", 5125)
+        progress.reply_document.assert_not_awaited()
+        progress.chat.type = "private"
+        await main.send_story_batch_report(progress, entries, "192.0.2.1", 5125)
+        progress.reply_document.assert_awaited_once()
+        data = progress.reply_document.await_args.kwargs
+        self.assertEqual(data["filename"], "slava_completed.json")
+        self.assertTrue(data["protect_content"])
+        self.assertEqual(json.load(data["document"]), [
+            {"ip": "192.0.2.1", "port": 5125, "nick": "Story_Done", "password": "444444", **reward},
+        ])
 
 
 class Launch(unittest.IsolatedAsyncioTestCase):
