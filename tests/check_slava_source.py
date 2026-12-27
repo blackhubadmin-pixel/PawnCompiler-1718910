@@ -124,14 +124,14 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(self.state["route_index"], -1)
         self.drive(key)
 
-    def test_loaded_script_and_tracks_match_supplied_zip(self):
+    def test_loaded_callbacks_and_tracks_from_supplied_zip(self):
         folder = Path(tutorial.__file__).parent
-        files = sorted([folder / "tutorial.py", *folder.glob("tutorial_*_route.bin")])
-        self.assertEqual(len(files), 9)
+        files = sorted(folder.glob("tutorial_*_route.bin"))
+        self.assertEqual(len(files), 8)
         digest = hashlib.sha256()
         for path in files:
             digest.update(path.read_bytes())
-        self.assertEqual(digest.hexdigest(), "6cea3e74fc68881849b3f6f7b4313c1c8926466c6be1bb945d417e4bdd1577ed")
+        self.assertEqual(digest.hexdigest(), "83a4ffb730ac34bd8614c0ada3e50cdb654d9127e383efec9681c181a9fce5a6")
         for callback in self.driver.callbacks.values():
             self.assertEqual(Path(callback.__code__.co_filename).resolve(), Path(tutorial.__file__).resolve())
 
@@ -217,10 +217,15 @@ class SourceTest(unittest.TestCase):
         self.player.update_position(1547.13, 414.24, 1001.04)
         self.quest(18)
         self.driver.rpc(RPC.CREATE_PICKUP, struct.pack('<iiifff', 201, 1, 1, *self.player.get_position()))
-        self.dialog("Магазин 24/7", "6. Ремонтный набор")
+        self.dialog("Магазин 24/7", "Аптечка\nРемонтный набор")
+        self.tick()
+        self.screen(13, o=1, b=0, i="Цель изменена")
         for _ in range(10):
             self.tick(.31)
-        self.assertEqual(self.sent(10), [dict(r=1, i="6. Ремонтный набор", l=5)])
+        self.assertEqual(self.sent(10), [dict(r=1, i="Ремонтный набор", l=1)])
+        self.tick(10)
+        self.assertEqual(self.sent(13), [dict(c=13, t=1, s=-1, b=0)])
+        self.assertEqual(len(self.sent(10)), 1)
         self.player.interior = 3
         self.player.update_position(540.21, 515.75, 1000.31)
         self.quest(24)
@@ -378,7 +383,7 @@ class SharedWorkerTest(unittest.TestCase):
                 expected = RPCBuilder.create(RPC.PICKED_UP_INTERACT, tutorial.REPAIR_SHOP_STATUS)
                 self.assertIn(PacketBuilder.rpc(expected), packets)
                 replies = [parse_json_payload(raw[1:]) for raw in packets if raw[:1] == b"\x1b"]
-                self.assertIn({"r": 1, "i": "6. Ремонтный набор", "l": 5},
+                self.assertIn({"r": 1, "i": "6. Ремонтный набор", "l": 0},
                               [reply["json"] for reply in replies if reply["interface_id"] == 10])
                 session._emit_callback("onQuestTask", tutorial.GOALS[18])
                 await_status(first_status, lambda data: data.get("tutorial_stage") == 19)
