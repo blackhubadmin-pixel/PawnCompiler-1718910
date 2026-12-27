@@ -234,12 +234,12 @@ class SourceTest(unittest.TestCase):
         self.tick(.9)
         self.assertTrue(self.driver.hired)
 
-    def test_repair_opens_menu_with_buy_after_pickups_without_reply(self):
+    def test_repair_steps_to_counter_and_interacts_after_pickups_without_reply(self):
         self.player.set_onfoot()
         self.player.interior = 1
         self.player.update_position(1546.903, 415.0, 1001.043)
         self.sync.enabled = True
-        self.api.sendchat = Mock(wraps=self.api.sendchat)
+        self.api.sendchat = Mock()
         # PyRakBR still caches the previous dialog after it has been answered.
         self.session.chat._handle_show_dialog({
             "dialog_id": 41, "dialog_style": 0, "dialog_title": "Покупка канистры",
@@ -253,16 +253,23 @@ class SourceTest(unittest.TestCase):
         for _ in range(32):
             self.tick(.32)
         self.assertGreater(self.state["repeat_pickup_count"], 5)
-        self.api.sendchat.assert_called_once_with("/buy")
-        command = PacketBuilder.rpc_build("server_command", "/buy")
-        self.session._sender.send.assert_any_call(command, rpc_name="server_command")
+        target = self.driver.legs["exit_second_shop.walk"]["points"][0]
+        self.assertIsNotNone(self.api.getbottargetposition())
+        self.session.stream._handle_pickup_create(dict(
+            pickup_id=1000, model_id=1314, spawn_type=23, x=1547.15, y=414.35, z=1001.04))
+        self.player.update_position(*target)
+        self.api.StopMoveToCoord()
+        self.tick(.32)
+        command = PacketBuilder.rpc_build("picked_up_interact", 1000)
+        self.session._sender.send.assert_any_call(command, rpc_name="picked_up_interact")
         self.assertEqual(self.sent(10), [])
         self.dialog("Магазин 24/7", "Аптечка\nРемонтный набор")
         self.tick()
         self.tick(1.5)
         self.assertEqual(self.sent(10), [dict(r=1, i="Ремонтный набор", l=1)])
         self.tick(12)
-        self.api.sendchat.assert_called_once_with("/buy")
+        self.api.sendchat.assert_not_called()
+        self.assertEqual(sum(call.args == (command,) for call in self.session._sender.send.call_args_list), 1)
         self.assertEqual(len(self.sent(10)), 1)
         self.quest(19)
 
