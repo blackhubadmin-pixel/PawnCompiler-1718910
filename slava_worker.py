@@ -303,6 +303,11 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
         if kiosk_run is not None:
             kiosk_run.receive_food_notice(text)
 
+    @emitter.on("OnSetMoney", sync=True)
+    def on_money(api, amount):
+        if archive and amount == 20_000:
+            archive.money_added(amount, api.getbotmoney())
+
     @emitter.on("OnGameText", sync=True)
     def on_game_text(api, style, duration, text):
         with lock:
@@ -1318,6 +1323,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                        "tutorial_task": tutorial_task if tutorial or normalize(tutorial_task) == APPROACH_TASK else None,
                        "story_progress": story_progress,
                        "story_source": bool(archive),
+                       "story_reward": archive.verified_reward() if archive else None,
                        "spawn_approach": approach_status,
                        "story_action_status": action_status,
                        "story_medkit": (story_actions.medkit.describe()
@@ -2150,6 +2156,10 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                         with lock:
                             nearby_pickups = []
                             pickup_scan = {"state": "error", "error": type(exc).__name__}
+                if archive and archive.verified_reward():
+                    tutorial_trace.append("Дядя Слава · сервер подтвердил выплату 20 000 ₽, завершаю работу")
+                    report("stopped")
+                    return 0
                 report(auth_state)
             elif bot.session.is_handshake_recovery_pending():
                 report("connecting")
