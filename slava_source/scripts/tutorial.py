@@ -345,7 +345,7 @@ def setup(api, events):
             state["final_exp_notice"] = True
             return False
         if (gui_id == 13 and state["stage"] == 30 and not state["final_reward_seen"]
-                and "20000" in str(data.get("i", ""))):
+                and re.search(r"(?<!\d)20[ .\u00a0\u202f]?000(?!\d)", str(data.get("i", "")))):
             state["final_reward_seen"] = True
             state["final_reward_at"] = time.monotonic()
             api.log("[TUTORIAL] обучение завершено: финальная награда получена")
