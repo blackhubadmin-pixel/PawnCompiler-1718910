@@ -13,7 +13,10 @@ from samp.interfaces import build_json_packet
 from samp.packets import PacketBuilder, RPCBuilder
 from samp.sync import PlayerSyncScheduler
 
+from game_interaction import sync_standing
+from story_actions import active_dialog
 from story_routes import routes
+from story_shop import COUNTER_REACH, MEDKIT_COUNTER
 from .scripts import tutorial
 
 STAGES = ("", "approach", "kiosk", "return_first", "parking", "enter_first", "start_engine",
@@ -82,6 +85,7 @@ class SourceStory:
         self.state, self.tracks = bind_tutorial(self)
         self.route_stage = None
         self.hired = False
+        self.repair_menu_requested = False
         self.skip_sent = 0.0
         self.active = False
         self.last = None
@@ -316,6 +320,22 @@ class SourceStory:
             return "Машина · маршрут завершён, жду задание"
         return f"Машина · {tutorial.GOALS[n-1]} · ×1.25"
 
+    def _open_repair_menu(self):
+        state = self.state
+        api = self.api
+        if (self.repair_menu_requested or state["repair_menu"] != "не получено"
+                or state["repair_log_at"] or state["medkit_sent_at"]
+                or api.getbotinterior() != 1 or active_dialog(api.GetDialog())):
+            return
+        if not sync_standing(api, MEDKIT_COUNTER, COUNTER_REACH, inside=True):
+            return
+        self.repair_menu_requested = True
+        state["repeat_pickup"] = False
+        state["repair_menu"] = "жду ответ на /buy"
+        state["repair_log_at"] = time.monotonic() + 10
+        api.sendchat("/buy")
+        self.log("[REPAIR] stage=18 · после pickup меню не получено, отправлен /buy у кассы")
+
     def tick(self, *, ready, frozen, kiosk, icons, labels, checkpoint, npc=False):
         with self.guard:
             s = self.state
@@ -333,6 +353,8 @@ class SourceStory:
                 if self.kiosk and self.kiosk is not kiosk:
                     self.kiosk.stop(self.api)
                 self.last, self.kiosk = n, kiosk
+                if n == 18:
+                    self.repair_menu_requested = False
                 if n in (20, 28):
                     self.skip_sent = 0.0
                 self.actions.enter(key)
@@ -382,4 +404,6 @@ class SourceStory:
                     return self.actions.status
                 if not (n == 24 and self.hired) and self.walk.clock() - self.walk.arrived_at >= 0.3:
                     self._interaction(n)
+                if n == 18:
+                    self._open_repair_menu()
             return self.walk.status or tutorial.GOALS[n-1]
