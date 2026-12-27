@@ -289,8 +289,6 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
     @emitter.on("onShowChat", sync=True)
     def on_chat(api, message):
         nonlocal server_queue, server_queue_text
-        if followup is not None:
-            followup.observe("notice", message)
         with lock:
             if looks_like_server_queue(message):
                 server_queue = True
@@ -357,8 +355,6 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
     @emitter.on("onNpcDialog", sync=True)
     def on_npc(api, name, text, model, choices):
         nonlocal tutorial_npc
-        if followup is not None:
-            followup.observe("npc", choices)
         labels = [f"{item.get('text') or '(без названия)'} (ID {item.get('key')})"
                   for item in choices if isinstance(item, dict)]
         set_screen("NPC", f"{name}\n{text}", labels)
@@ -379,8 +375,6 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("onNotification", sync=True)
     def on_notification(api, text, button, has_button):
-        if followup is not None:
-            followup.observe("notice", text)
         set_screen("Уведомление", text, (button,) if has_button else ())
         if (shop_visit and menus.stage == "drive_shop" and not shop_visit.inside
                 and normalize(text).replace("ё", "е").rstrip(".") == "прогресс сохранен"):
@@ -470,8 +464,6 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("onRewardList", sync=True)
     def on_story_rewards(api, rewards):
-        if followup is not None and isinstance(rewards, list):
-            followup.observe("reward", list(rewards))
         with lock:
             if story_mode and menus.stage == "gift":
                 menus.rewards = list(rewards) if isinstance(rewards, list) else []
@@ -703,6 +695,8 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             data = {"items": data}
         if interface_id == InterfaceID.AUTH or not isinstance(data, dict):
             return
+        if followup is not None:
+            followup.observe(interface_id, data)
         if archive:
             if followup is None and interface_id != InterfaceID.QUEST_TASK:
                 archive.screen(interface_id, data)
@@ -1576,10 +1570,11 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                             bot.api, time.monotonic(),
                             ready=bot.session.connected and not manual and not archive.state["paused"]
                             and auth_state in ("authenticated", "submitted"),
-                            frozen=frozen,
+                            frozen=frozen, icons=dict(map_icons),
                         )
                     except (ValueError, RuntimeError) as exc:
-                        followup.pause("ошибка действия (" + type(exc).__name__ + ")")
+                        followup.route.stop(bot.api)
+                        followup.pause(str(exc))
                     archive.status = followup.status
                     modal = True
                 elif archive:
@@ -2205,7 +2200,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                                                            "repair_buy", "exit_second_shop"}):
                 moving = True
             if followup is not None:
-                delay = 0.2 if followup.stage not in ("paused", "bank_route") else 1.0
+                delay = 0.2 if followup.stage not in ("paused", "done") else 1.0
             else:
                 delay = 0.05 if mine_poll or archive else 0.1 if moving else 1
             if handle is None:
