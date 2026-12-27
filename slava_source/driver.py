@@ -84,6 +84,7 @@ class SourceStory:
         self.state, self.tracks = bind_tutorial(self)
         self.route_stage = None
         self.hired = False
+        self.reward_credit = None
         self.repair_menu_requested = False
         self.repair_counter_step = False
         self.skip_sent = 0.0
@@ -224,11 +225,20 @@ class SourceStory:
                     goal=struct.unpack_from("<3f", route[-1][1], 25),
                     target=struct.unpack_from("<3f", route[min(i+1, len(route)-1)][1], 25))
 
+    def money_added(self, amount, balance):
+        if amount == 20_000 and type(balance) is int:
+            self.queue.put(("reward_credit", (balance,)))
+
+    def verified_reward(self):
+        if self.state["final_reward_seen"] and self.reward_credit is not None:
+            return {"amount": 20_000, "balance_after": self.reward_credit}
+        return None
+
     def progress(self):
         n = self.state["stage"]
         return dict(stage=n, total=len(tutorial.GOALS), stage_id=STAGES[n],
                     next_task=tutorial.GOALS[n] if n < len(tutorial.GOALS) else None,
-                    completed=self.state["final_reward_seen"], allowed=bool(n),
+                    completed=self.verified_reward() is not None, allowed=bool(n),
                     blocked=None, unmapped=None if n else self.state["goal"])
 
     def _events(self):
@@ -237,6 +247,10 @@ class SourceStory:
                 name, args = self.queue.get_nowait()
             except Empty:
                 break
+            if name == "reward_credit":
+                if self.state["stage"] == 30 and self.reward_credit is None:
+                    self.reward_credit = args[0]
+                continue
             try:
                 if name == "OnPacketBRReceive":
                     screen = args[0]["screen"]
@@ -386,7 +400,8 @@ class SourceStory:
                 self.brake()
             self.active = enabled
             if s["final_reward_seen"]:
-                return "Финальная награда получена"
+                return ("Финальная награда получена" if self.verified_reward()
+                        else "Подарок · жду зачисления 20 000 ₽")
             if n in (0, 1):
                 return self.status
             if api.getbotsyncstate() == "onfoot" and n in (8, 18, 29):
