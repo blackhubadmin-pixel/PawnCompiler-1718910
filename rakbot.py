@@ -28,6 +28,8 @@ from slava.tutorial import Tutorial, normalize, tutorial_scheduler
 
 os.environ.setdefault("MALLOC_ARENA_MAX", "2")
 
+STORY_PASSWORD = "444444"
+
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / ".bbot"
 REVISION = "2aa048da0219124e1c0c5b4cbb81805c45e28338"
@@ -1302,6 +1304,8 @@ def launch(ip, port, nick, mode, password=None, proxy=None, tutorial=False, tuto
     resolved_goal = str(cbt2_goal or "vip_level3")
     if mode not in ("auto", "existing"):
         raise ValueError("Unsupported account mode")
+    if tutorial and mode == "auto":
+        password = STORY_PASSWORD
     engine = prepare_engine()
     profile = get_profile(ip, port, nick, password, root_dir=profile_root)
     status = profile.with_name("status.json")
