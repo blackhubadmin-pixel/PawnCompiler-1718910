@@ -13,9 +13,9 @@ from samp.interfaces import build_json_packet
 from samp.packets import PacketBuilder, RPCBuilder
 from samp.sync import PlayerSyncScheduler
 
-from game_interaction import sync_standing
+from game_interaction import CONTEXT_INTERACTION, sync_standing
 from story_routes import routes
-from story_shop import COUNTER_REACH, MEDKIT_COUNTER
+from story_shop import COUNTER_REACH, MEDKIT_COUNTER, repair_counter
 from .scripts import tutorial
 
 STAGES = ("", "approach", "kiosk", "return_first", "parking", "enter_first", "start_engine",
@@ -85,6 +85,7 @@ class SourceStory:
         self.route_stage = None
         self.hired = False
         self.repair_menu_requested = False
+        self.repair_counter_step = False
         self.skip_sent = 0.0
         self.active = False
         self.last = None
@@ -329,12 +330,30 @@ class SourceStory:
             return
         if not sync_standing(api, MEDKIT_COUNTER, COUNTER_REACH, inside=True):
             return
-        self.repair_menu_requested = True
+        # The recorded walk ends before the small step at the counter.
+        # Reuse the next captured position before sending the interaction RPC.
         state["repeat_pickup"] = False
-        state["repair_menu"] = "жду ответ на /buy"
+        counter_position = self.legs["exit_second_shop.walk"]["points"][0]
+        if not self.repair_counter_step and math.dist(api.getbotposition(), counter_position) > 0.18:
+            self.repair_counter_step = True
+            api.MoveToCoord(*counter_position, mode="walk", stop_on_dialog=True, randomization=0,
+                            coord_delay=0.2, accel_time=0, brake_time=0, completion_distance=0.05)
+            self.log("[REPAIR] stage=18 · выполняю записанный шаг к кассе")
+            return
+        counter = repair_counter(api)
+        if counter is None:
+            self.repair_menu_requested = True
+            self.log("[REPAIR] stage=18 · точка кассы неоднозначна, взаимодействие не отправлено")
+            return
+        pickup, position = counter
+        if not sync_standing(api, position, COUNTER_REACH, inside=True):
+            return
+        target = CONTEXT_INTERACTION if pickup is None else pickup
+        self.repair_menu_requested = True
+        state["repair_menu"] = "жду ответ на взаимодействие с кассой"
         state["repair_log_at"] = time.monotonic() + 10
-        api.sendchat("/buy")
-        self.log("[REPAIR] stage=18 · после pickup меню не получено, отправлен /buy у кассы")
+        api.pickup_interact(target)
+        self.log(f"[REPAIR] stage=18 · отправлено взаимодействие с кассой, RPC 413 ID {target}")
 
     def tick(self, *, ready, frozen, kiosk, icons, labels, checkpoint, npc=False):
         with self.guard:
@@ -355,6 +374,7 @@ class SourceStory:
                 self.last, self.kiosk = n, kiosk
                 if n == 18:
                     self.repair_menu_requested = False
+                    self.repair_counter_step = False
                 if n in (20, 28):
                     self.skip_sent = 0.0
                 self.actions.enter(key)
