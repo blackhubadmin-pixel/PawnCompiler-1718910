@@ -234,6 +234,28 @@ class SourceTest(unittest.TestCase):
         self.tick(.9)
         self.assertTrue(self.driver.hired)
 
+    def test_repair_opens_menu_with_buy_after_pickups_without_reply(self):
+        self.player.set_onfoot()
+        self.player.interior = 1
+        self.player.update_position(1546.903, 415.0, 1001.043)
+        self.sync.enabled = True
+        self.api.sendchat = Mock()
+        self.quest(18)
+        self.driver.rpc(RPC.CREATE_PICKUP, struct.pack("<iiifff", 1000, 1314, 23, 1547.15, 414.35, 1001.04))
+        for _ in range(32):
+            self.tick(.32)
+        self.assertGreater(self.state["repeat_pickup_count"], 5)
+        self.api.sendchat.assert_called_once_with("/buy")
+        self.assertEqual(self.sent(10), [])
+        self.dialog("Магазин 24/7", "Аптечка\nРемонтный набор")
+        self.tick()
+        self.tick(1.5)
+        self.assertEqual(self.sent(10), [dict(r=1, i="Ремонтный набор", l=1)])
+        self.tick(12)
+        self.api.sendchat.assert_called_once_with("/buy")
+        self.assertEqual(len(self.sent(10)), 1)
+        self.quest(19)
+
     def test_lost_car_after_return_skip(self):
         self.quest(28)
         self.quest(29)
