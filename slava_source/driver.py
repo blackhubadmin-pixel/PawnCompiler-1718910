@@ -14,7 +14,6 @@ from samp.packets import PacketBuilder, RPCBuilder
 from samp.sync import PlayerSyncScheduler
 
 from game_interaction import sync_standing
-from story_actions import active_dialog
 from story_routes import routes
 from story_shop import COUNTER_REACH, MEDKIT_COUNTER
 from .scripts import tutorial
@@ -323,9 +322,10 @@ class SourceStory:
     def _open_repair_menu(self):
         state = self.state
         api = self.api
+        # GetDialog returns the last dialog even after it was answered. The
+        # script tracks fresh dialog packets received during stage 18.
         if (self.repair_menu_requested or state["repair_menu"] != "не получено"
-                or state["repair_log_at"] or state["medkit_sent_at"]
-                or api.getbotinterior() != 1 or active_dialog(api.GetDialog())):
+                or state["repair_log_at"] or state["medkit_sent_at"]):
             return
         if not sync_standing(api, MEDKIT_COUNTER, COUNTER_REACH, inside=True):
             return
