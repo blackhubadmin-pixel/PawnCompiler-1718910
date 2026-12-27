@@ -239,13 +239,23 @@ class SourceTest(unittest.TestCase):
         self.player.interior = 1
         self.player.update_position(1546.903, 415.0, 1001.043)
         self.sync.enabled = True
-        self.api.sendchat = Mock()
+        self.api.sendchat = Mock(wraps=self.api.sendchat)
+        # PyRakBR still caches the previous dialog after it has been answered.
+        self.session.chat._handle_show_dialog({
+            "dialog_id": 41, "dialog_style": 0, "dialog_title": "Покупка канистры",
+            "dialog_button1": "Да", "dialog_button2": "Нет",
+        })
+        self.api.SendDialogResponse(r=1)
+        self.assertEqual(self.api.GetDialog()["dialog_id"], 41)
+        self.session._sender.send.reset_mock()
         self.quest(18)
         self.driver.rpc(RPC.CREATE_PICKUP, struct.pack("<iiifff", 1000, 1314, 23, 1547.15, 414.35, 1001.04))
         for _ in range(32):
             self.tick(.32)
         self.assertGreater(self.state["repeat_pickup_count"], 5)
         self.api.sendchat.assert_called_once_with("/buy")
+        command = PacketBuilder.rpc_build("server_command", "/buy")
+        self.session._sender.send.assert_any_call(command, rpc_name="server_command")
         self.assertEqual(self.sent(10), [])
         self.dialog("Магазин 24/7", "Аптечка\nРемонтный набор")
         self.tick()
