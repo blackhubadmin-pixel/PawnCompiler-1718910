@@ -97,6 +97,28 @@ class PromoTest(unittest.TestCase):
         self.ui(74, id=712, s=1, t=4)
         self.assertEqual(self.api.actions[-1], (74, {"t": 3}))
 
+    def test_reuses_an_already_confirmed_automatic_skip(self):
+        self.run.training.choose_stop(self.api)
+        self.run.training.grant()
+        self.run.training.tick(self.api)
+        self.run.training.quest_update({"t": 4})
+        self.api.actions.clear()
+        self.tick()
+        self.assertEqual(self.api.actions, ["/promo"])
+
+    def test_waits_for_an_automatic_skip_already_in_progress(self):
+        self.run.training.choose_stop(self.api)
+        self.api.actions.clear()
+        self.tick()
+        self.assertEqual(self.run.step, "tutorial_spawn")
+        self.assertEqual(self.api.actions, [])
+        self.run.training.grant()
+        self.tick()
+        self.assertEqual(self.api.actions, ["spawn"])
+        self.run.training.quest_update({"t": 4})
+        self.tick()
+        self.assertEqual(self.api.actions, ["spawn", "/promo"])
+
     def test_orders_training_skip_case_open_and_collect(self):
         self.claim_case()
         self.ui(73, o=1, t=1, cs=42, cc=[{"id": 43, "cot": 1}])

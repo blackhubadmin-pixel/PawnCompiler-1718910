@@ -3276,6 +3276,7 @@ def tutorial_summary(details, enabled):
     state = details.get("tutorial")
     if not enabled:
         return "📚 Дядя Слава\n" + {
+            "skip_completed": "Обучение пропущено, повторный спавн подтверждён сервером",
             "confirmation_sent": "Отправлено подтверждение пропуска",
             "skip_attempted": "Запрошен пропуск обучения",
             "skip_error": "Ошибка пропуска обучения",

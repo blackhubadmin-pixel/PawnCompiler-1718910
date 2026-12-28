@@ -2530,11 +2530,13 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
                 "tutorial_trace": list(tutorial_trace) if tutorial else [],
                 "route_progress": quest.progress() if quest else None,
                 "tutorial": (quest.status if quest else
+                             "skip_completed" if promo.training.state == "ready" else
                              "skip_error" if tutorial_skip_error else
-                             "confirmation_sent" if tutorial_confirmation_sent else
+                             "confirmation_sent" if tutorial_confirmation_sent or promo.training.state in
+                             ("waiting", "granted", "sending", "sent") else
                              "confirmation_failed" if tutorial_confirmation_attempted else
                              "skip_attempted" if tutorial_skip_attempted else "waiting_quest")
-                            if mode == "auto" and (tutorial or tutorial_seen) else None,
+                            if mode == "auto" and (tutorial or tutorial_seen or promo.training.state != "idle") else None,
                 "spawn_queued": spawn_queued, "position": server_position,
                 "events": list(events),
                 "engine_log": list(engine_log)[-24:],
@@ -2620,6 +2622,7 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
             cbt2_auto.cases_opened,
             cbt2_auto.total_prizes_rolled,
             cbt2_auto.dodge_count,
+            promo.training.state,
         )
         changed = summary != last_state
         cbt2_changed = cbt2_sig != last_cbt2_sig
@@ -2831,7 +2834,7 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
                 dialog_now = bot.api.GetDialog()
                 auto_skip_prologue = bool(
                     (mode == "auto" or cbt2_auto.is_cbt_server) and not tutorial
-                    and not manual_control_pending()
+                    and promo.training.state == "idle" and not manual_control_pending()
                 )
                 with lock:
                     send_stopq = (
