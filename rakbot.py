@@ -1298,7 +1298,7 @@ def get_profile(ip, port, nick, password=None, *, root_dir=None):
 
 
 def launch(ip, port, nick, mode, password=None, proxy=None, tutorial=False, tutorial_test=False,
-           *, auto_upgrade=None, cbt2_goal="vip_level3", profile_root=None):
+           *, auto_upgrade=None, cbt2_goal="vip_level3", profile_root=None, skip_prologue=True):
     if brversion.is_direct_only_endpoint(ip, port):
         proxy = None
     resolved_auto_upgrade = read_auto_upgrade_setting() if auto_upgrade is None else bool(auto_upgrade)
@@ -1324,7 +1324,7 @@ def launch(ip, port, nick, mode, password=None, proxy=None, tutorial=False, tuto
         else:
             env["_BBOT_AUTO_UPGRADE"] = "1" if resolved_auto_upgrade else "0"
             env["_BBOT_CBT2_GOAL"] = resolved_goal
-            worker_args = [str(Path(__file__).resolve()), str(profile), mode, "skip"]
+            worker_args = [str(Path(__file__).resolve()), str(profile), mode, "skip" if skip_prologue else "promo"]
         process = subprocess.Popen(
             [sys.executable, *worker_args],
             cwd=engine, env=env, stdin=subprocess.DEVNULL,
@@ -1354,6 +1354,7 @@ def launch(ip, port, nick, mode, password=None, proxy=None, tutorial=False, tuto
         http_port_override=http_port_override,
         auto_upgrade=resolved_auto_upgrade,
         cbt2_goal=resolved_goal,
+        skip_prologue=skip_prologue,
     ))
     return handle, status
 
@@ -1376,7 +1377,7 @@ def is_tutorial_confirmation(dialog):
 
 def worker(profile, mode, tutorial=False, tutorial_test=False, *,
            stop_event=None, proxy_override=None, handle=None, http_port_override=None,
-           auto_upgrade=None, cbt2_goal=None):
+           auto_upgrade=None, cbt2_goal=None, skip_prologue=True):
     tutorial = mode == "auto" and tutorial
     if auto_upgrade is None:
         env_flag = os.environ.pop("_BBOT_AUTO_UPGRADE", None)
@@ -1390,7 +1391,6 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
     HeadlessBot = ensure_engine_runtime(ENGINE)
     from logic.json_ui import JsonUIConfig
     from logic.registration import RegistrationConfig
-    from samp.constants import RPC
     from samp.interfaces import InterfaceID
     from samp.parsers import RPC_PARSERS
     from samp.sync import PlayerSyncScheduler
@@ -1875,9 +1875,6 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
 
     @emitter.on("onReceiveRPC", sync=True)
     def on_unknown_rpc(api, rpc_id, payload):
-        # The post-tutorial spawn grant carries status 2.
-        if rpc_id == RPC.REQUEST_SPAWN and payload == b"\x02":
-            promo.training.grant()
         if rpc_id == 313 and isinstance(payload, (bytes, bytearray)) and b"lvlup" in bytes(payload).lower():
             with lock:
                 cbt2_auto.on_audio_stream("lvlUp.ogg")
@@ -1951,8 +1948,6 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
         with lock:
             cbt2_auto.on_receive_json(interface_id, data)
             promo.on_ui(interface_id, data)
-            if interface_id == InterfaceID.QUEST_TASK:
-                promo.training.quest_update(data)
             if quest:
                 if interface_id != InterfaceID.QUEST_TASK:
                     quest.ui(interface_id, data)
@@ -2156,7 +2151,6 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
             spawn_queued = True
             spawn_options = None
             cbt2_auto.on_spawn()
-            promo.training.spawn_sent()
             note("Движок отправил RPC_SPAWN и запустил синхронизацию")
 
     @emitter.on("OnSetPosition", sync=True)
@@ -2220,7 +2214,6 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
             spawn_queued = False
             server_position = None
             cbt2_auto.reset_on_disconnect()
-            promo.training.state = "idle"
             screen.clear()
             buttons.clear()
             textdraws.clear()
@@ -2530,13 +2523,11 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
                 "tutorial_trace": list(tutorial_trace) if tutorial else [],
                 "route_progress": quest.progress() if quest else None,
                 "tutorial": (quest.status if quest else
-                             "skip_completed" if promo.training.state == "ready" else
                              "skip_error" if tutorial_skip_error else
-                             "confirmation_sent" if tutorial_confirmation_sent or promo.training.state in
-                             ("waiting", "granted", "sending", "sent") else
+                             "confirmation_sent" if tutorial_confirmation_sent else
                              "confirmation_failed" if tutorial_confirmation_attempted else
                              "skip_attempted" if tutorial_skip_attempted else "waiting_quest")
-                            if mode == "auto" and (tutorial or tutorial_seen or promo.training.state != "idle") else None,
+                            if mode == "auto" and (tutorial or tutorial_seen) else None,
                 "spawn_queued": spawn_queued, "position": server_position,
                 "events": list(events),
                 "engine_log": list(engine_log)[-24:],
@@ -2622,7 +2613,6 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
             cbt2_auto.cases_opened,
             cbt2_auto.total_prizes_rolled,
             cbt2_auto.dodge_count,
-            promo.training.state,
         )
         changed = summary != last_state
         cbt2_changed = cbt2_sig != last_cbt2_sig
@@ -2833,13 +2823,11 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
                 now_mono = time.monotonic()
                 dialog_now = bot.api.GetDialog()
                 auto_skip_prologue = bool(
-                    (mode == "auto" or cbt2_auto.is_cbt_server) and not tutorial
-                    and promo.training.state == "idle" and not manual_control_pending()
+                    skip_prologue and (mode == "auto" or cbt2_auto.is_cbt_server) and not tutorial
                 )
                 with lock:
                     send_stopq = (
                         auto_skip_prologue
-                        and spawn_queued
                         and tutorial_quest_active
                         and not tutorial_confirmation_sent
                         and not tutorial_skip_error
@@ -2864,7 +2852,6 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
                             note("Пролог: ошибка отправки /stopq (" + type(exc).__name__ + ")")
                 if (
                     auto_skip_prologue
-                    and spawn_queued
                     and tutorial_skip_attempted
                     and not tutorial_skip_error
                     and not tutorial_confirmation_attempted
@@ -2874,7 +2861,7 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
                     if is_tutorial_confirmation(dialog):
                         tutorial_confirmation_attempted = True
                         try:
-                            tutorial_confirmation_sent = bool(promo.training.choose_stop(bot.api))
+                            tutorial_confirmation_sent = bool(bot.api.SendDialogResponse(r=1, i=""))
                             with lock:
                                 note("Пролог: подтверждение «Прекратить» передано движку"
                                      if tutorial_confirmation_sent else "Пролог: подтверждение не отправлено")
@@ -2889,19 +2876,8 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
                 previous_promo = promo.snapshot
                 execute_control(bot.api, auth_state)
                 api = bot.api
-                try:
-                    promo.training.tick(api)
-                except Exception as exc:
-                    promo.training.state = "idle"
-                    promo.fail(f"Ошибка спавна ({type(exc).__name__})")
-                    with lock:
-                        note("Не удалось завершить спавн после пропуска обучения")
-                promo.tick(
-                    api,
-                    spawned=(auth_state in ("authenticated", "submitted") and spawn_queued
-                             and spawn_options is None),
-                    is_tutorial_confirmation=is_tutorial_confirmation,
-                )
+                promo.tick(api, spawned=(auth_state in ("authenticated", "submitted") and spawn_queued
+                                         and spawn_options is None))
                 if promo.snapshot is not previous_promo:
                     control_dirty = True
                 next_chat_wait = None if promo.active else flush_paced_chat(api)
@@ -3015,7 +2991,8 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
                 if (
                     cbt2_auto.is_active() or promo.active
                     or (money_transfer is not None and money_transfer.state not in ("done", "partial", "disabled"))
-                    or ((mode == "auto" or cbt2_auto.is_cbt_server) and not tutorial and tutorial_quest_active and not tutorial_confirmation_sent)
+                    or (skip_prologue and (mode == "auto" or cbt2_auto.is_cbt_server) and not tutorial
+                        and tutorial_quest_active and not tutorial_confirmation_sent)
                 )
                 else (2.0 if settled_loop else 1.0)
             )
@@ -3048,4 +3025,4 @@ if __name__ == "__main__":
 
     tutorial_mode = sys.argv[3] if len(sys.argv) > 3 else "skip"
     sys.exit(worker(Path(sys.argv[1]), sys.argv[2], tutorial_mode in ("tutorial", "tutorial_test"),
-                    tutorial_test=tutorial_mode == "tutorial_test"))
+                    tutorial_test=tutorial_mode == "tutorial_test", skip_prologue=tutorial_mode != "promo"))

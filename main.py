@@ -2669,7 +2669,7 @@ async def send_story_batch_report(progress, entries, ip, port):
 
 
 async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, *, promo_batch=False):
-    launch_options = {"auto_upgrade": False} if promo_batch else {}
+    launch_options = {"auto_upgrade": False, "skip_prologue": False} if promo_batch else {}
     if tutorial and not 1 <= len(accounts) <= slava_limit():
         raise ValueError("Invalid tutorial batch size")
     entries = shared["bots"]
@@ -3276,7 +3276,6 @@ def tutorial_summary(details, enabled):
     state = details.get("tutorial")
     if not enabled:
         return "📚 Дядя Слава\n" + {
-            "skip_completed": "Обучение пропущено, повторный спавн подтверждён сервером",
             "confirmation_sent": "Отправлено подтверждение пропуска",
             "skip_attempted": "Запрошен пропуск обучения",
             "skip_error": "Ошибка пропуска обучения",

@@ -18,8 +18,6 @@ AWARDS = {
 STEP_TIMEOUT = 15
 STEPS = {
     "spawn": "Первый спавн",
-    "tutorial_dialog": "Диалог /stopq",
-    "tutorial_spawn": "Спавн после пропуска обучения",
     "promo_menu": "Меню /promo",
     "promo_input": "Ввод NGRSK",
     "promo_confirm": "Подтверждение NGRSK",
@@ -43,49 +41,12 @@ def dialog_text(dialog, key):
     return " ".join(plain(dialog.get(key)).casefold().split())
 
 
-class TrainingSpawn:
-    """Track the second spawn for both automatic and promo-triggered /stopq."""
-
-    def __init__(self):
-        self.state = "idle"
-
-    def choose_stop(self, api, index=-1, label=""):
-        self.state = "waiting"
-        try:
-            sent = api.SendDialogResponse(r=1, l=index, i=label)
-        except Exception:
-            self.state = "idle"
-            raise
-        if not sent:
-            self.state = "idle"
-        return sent
-
-    def grant(self):
-        if self.state == "waiting":
-            self.state = "granted"
-
-    def spawn_sent(self):
-        if self.state in ("granted", "sending"):
-            self.state = "sent"
-
-    def quest_update(self, payload):
-        # The quest UI acknowledges the new spawn after the grant is answered.
-        if self.state in ("sending", "sent") and payload.get("t") == 4:
-            self.state = "ready"
-
-    def tick(self, api):
-        if self.state == "granted":
-            self.state = "sending"
-            api.session.send_rpc_spawn()
-
-
 class PromoRun:
     def __init__(self):
         self.events = deque(maxlen=32)
         self.snapshot = None
         self.step = None
         self.deadline = 0.0
-        self.training = TrainingSpawn()
         self.dialog_stamp = None
         self.reward_id = None
         self.prizes = []
@@ -132,7 +93,7 @@ class PromoRun:
 
     def _advance(self, step):
         self.step = step
-        self.deadline = time.monotonic() + (30 if step in ("spawn", "tutorial_spawn") else STEP_TIMEOUT)
+        self.deadline = time.monotonic() + (30 if step == "spawn" else STEP_TIMEOUT)
         self._publish("running")
 
     def _finish(self, status, **fields):
@@ -150,68 +111,39 @@ class PromoRun:
         if not api.SendDialogResponse(r=1, l=index, i=text):
             self.fail("Движок не отправил ответ диалогу")
 
-    def tick(self, api, *, spawned, is_tutorial_confirmation):
+    def tick(self, api, *, spawned):
         if not self.active:
             return
         try:
-            self._tick(api, spawned, is_tutorial_confirmation)
+            self._tick(api, spawned)
         except Exception as exc:
             self.fail(f"Ошибка движка ({type(exc).__name__})")
 
-    def _tick(self, api, spawned, is_tutorial_confirmation):
+    def _tick(self, api, spawned):
         if time.monotonic() >= self.deadline:
             self.fail("Сервер не подтвердил действие за отведённое время")
             return
 
         if self.step == "spawn" and spawned:
-            dialog = api.GetDialog() or {}
-            self.dialog_stamp = dialog.get("updated_at")
-            if self.training.state == "ready":
-                self._advance("promo_menu")
-                api.sendchat("/promo")
-            elif self.training.state in ("waiting", "granted", "sending", "sent"):
-                self._advance("tutorial_spawn")
-            else:
-                self._advance("tutorial_dialog")
-                if is_tutorial_confirmation(dialog):
-                    self._handle_dialog(api, dialog, is_tutorial_confirmation)
-                else:
-                    api.sendchat("/stopq")
-        elif self.step == "tutorial_spawn" and self.training.state == "ready":
             self.dialog_stamp = (api.GetDialog() or {}).get("updated_at")
             self._advance("promo_menu")
             api.sendchat("/promo")
-        elif self.step == "tutorial_spawn" and self.training.state == "waiting":
-            dialog = api.GetDialog() or {}
-            if dialog.get("updated_at") != self.dialog_stamp and is_tutorial_confirmation(dialog):
-                self.dialog_stamp = dialog.get("updated_at")
-                if not self.training.choose_stop(api):
-                    self.fail("Не удалось подтвердить прекращение обучения")
-        elif self.step in ("tutorial_dialog", "promo_menu", "promo_input", "promo_confirm"):
+        elif self.step in ("promo_menu", "promo_input", "promo_confirm"):
             dialog = api.GetDialog() or {}
             if (dialog.get("dialog_id") not in (None, -1, 65535)
                     and dialog.get("updated_at") != self.dialog_stamp):
-                self._handle_dialog(api, dialog, is_tutorial_confirmation)
+                self._handle_dialog(api, dialog)
 
         while self.active and self.events:
             step, interface, data = self.events.popleft()
             if step == self.step:
                 self._handle_ui(api, interface, data)
 
-    def _handle_dialog(self, api, dialog, is_tutorial_confirmation):
+    def _handle_dialog(self, api, dialog):
         title = dialog_text(dialog, "dialog_title")
         info = dialog_text(dialog, "dialog_info")
         style = dialog.get("dialog_style")
-        if self.step == "tutorial_dialog":
-            if is_tutorial_confirmation(dialog):
-                self.dialog_stamp = dialog.get("updated_at")
-                self._advance("tutorial_spawn")
-                if not self.training.choose_stop(api):
-                    self.fail("Не удалось подтвердить прекращение обучения")
-            elif title == "управление заданием" and style in (2, 4, 5):
-                if not self._stop_task(api, dialog):
-                    self.fail("В меню задания нет пункта прекращения обучения")
-        elif self.step == "promo_menu" and title == "промокод" and style in (2, 4, 5):
+        if self.step == "promo_menu" and title == "промокод" and style in (2, 4, 5):
             row = self._find_row(dialog, "активировать промокод")
             if row:
                 self._reply(api, "promo_input", dialog, *row)
@@ -235,16 +167,6 @@ class PromoRun:
             if fragment in label.casefold():
                 return index, label
         return None
-
-    def _stop_task(self, api, dialog):
-        row = self._find_row(dialog, "прекратить прохождение") or self._find_row(dialog, "прекратить обучение")
-        if row is None:
-            return False
-        self.dialog_stamp = dialog.get("updated_at")
-        self._advance("tutorial_spawn")
-        if not self.training.choose_stop(api, *row):
-            self.fail("Не удалось выбрать прекращение обучения")
-        return True
 
     def _handle_ui(self, api, interface, data):
         step = self.step
