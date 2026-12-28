@@ -21,7 +21,8 @@ AWARDS = {
 UI_ACTIONS = {
     "reward_preview": (1.065, "interface_reward_take"),
     "reward_claim": (0.472, "interface_reward_take"),
-    "cases": (0.720, "interface_sync"),
+    # UI 74 t=3 uses RELIABLE (2) in the capture, unlike generic interface_sync.
+    "cases": (0.720, "interface_case_open"),
     "case_selected": (2.621, "interface_case_open"),
     "case_result": (2.494, "interface_case_open"),
     "collection": (4.848, "interface_case_collect_reward"),
@@ -286,7 +287,7 @@ class PromoRun:
         elif (self.step == "cases" and not self.case_command_sent
               and self.case_command_at <= now < self.deadline):
             if not self.reward_closed:
-                if not api.send_json(74, {"c": 1}):
+                if not api.session.send_json(74, {"c": 1}, packet_name="interface_close_reward"):
                     self.fail("Не удалось закрыть /reward перед /casedonate")
                     return
                 self.reward_closed = True
@@ -451,7 +452,7 @@ class PromoRun:
         elif interface == 73:
             self._handle_cases(api, data)
         elif interface == 127 and step == "close" and data.get("o") == 1:
-            if api.send_json(127, {"c": 1}):
+            if api.session.send_json(127, {"c": 1}, packet_name="interface_donat_menu_close"):
                 self._finish("ok")
             else:
                 self.fail("Не удалось закрыть меню доната")
