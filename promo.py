@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import time
 
+from autopumping.cbt2_setup import parse_reward_entries
+
 CODE = "NGRSK"
 CASE_ID = 43
 CASE_NAME = "КЕЙС: Новогодние Игрушки"
@@ -15,6 +17,16 @@ AWARDS = {
     )
 }
 
+# Delay after each inbound UI event (seconds, PCAPdroid 20_02_58).
+UI_ACTIONS = {
+    "reward_preview": (1.065, "interface_reward_take"),
+    "reward_claim": (0.472, "interface_reward_take"),
+    "cases": (0.720, "interface_sync"),
+    "case_selected": (2.621, "interface_case_open"),
+    "case_result": (2.494, "interface_case_open"),
+    "collection": (4.848, "interface_case_collect_reward"),
+    "close": (2.644, "interface_case_menu_close"),
+}
 STEP_TIMEOUT = 15
 TRAINING_START_GRACE = 12
 POST_TRAINING_SCENE_WINDOW = 3.0
@@ -103,6 +115,7 @@ class PromoRun:
     def start(self, run_id):
         if self.active:
             return False
+        self.pending_ui = None
         self.promo_attempts = 0
         self.promo_rpc_seen = False
         self.promo_dialog = None
@@ -194,9 +207,19 @@ class PromoRun:
         self._publish(status, **fields)
         self.step = None
 
-    def _send(self, api, notify_step, interface, data):
-        self._advance(notify_step)
-        if not api.send_json(interface, data):
+    def _schedule(self, step, interface, data):
+        delay, packet_name = UI_ACTIONS[step]
+        self.pending_ui = (time.monotonic() + delay, step, interface, data, packet_name)
+
+    def _flush_ui(self, api, now):
+        due, step, interface, data, packet_name = self.pending_ui
+        if now < due:
+            return
+        self.pending_ui = None
+        self._advance(step)
+        if step == "reward_preview":
+            self.claim_after = now + 3
+        if not api.session.send_json(interface, data, packet_name=packet_name):
             self.fail("Движок не отправил действие")
 
     def _reply(self, api, next_step, dialog, index, text):
@@ -241,7 +264,20 @@ class PromoRun:
             if step == "training" and self.step in TRAINING_STEPS:
                 self._handle_training_event(api, interface, data)
             elif step == self.step:
-                self._handle_ui(api, interface, data)
+                # A late grant supersedes a queued claim for the same reward.
+                if (self.pending_ui and self.pending_ui[1] == "reward_claim"
+                        and interface == 74 and data.get("id") == self.reward_id
+                        and data.get("t") == 4 and data.get("s") == 1):
+                    self.pending_ui = None
+                if self.pending_ui is None:
+                    self._handle_ui(api, interface, data)
+
+        # A preview ack is optional for the engine's direct reward claim.
+        # Drain pending responses first and never repeat the actual claim.
+        if self.active and self.pending_ui:
+            self._flush_ui(api, now)
+        elif self.step == "reward_preview" and self.claim_after <= now < self.deadline:
+            self._claim_reward()
 
         if (self.step == "quest_menu" and self.quest_chat_at is None
                 and not self.quest_button_sent and not self.cinematic_pending
@@ -278,6 +314,8 @@ class PromoRun:
                     self.fail(f"После /stopq не распознан диалог ID {self.unexpected_dialog}")
                 else:
                     self.fail("Нет диалога после /stopq и кнопки задания" if self.quest_button_sent else "Нет диалога после /stopq")
+            elif self.step == "reward_claim":
+                self.fail(f"/reward не подтвердил выдачу кейса 43 (ID награды {self.reward_id})")
             elif self.step == "promo_menu":
                 if self.promo_dialog:
                     self.fail(f"После /promo получен другой диалог ({self.promo_dialog})")
@@ -367,24 +405,27 @@ class PromoRun:
                 return index, label
         return None
 
+    def _claim_reward(self):
+        self._schedule("reward_claim", 74, {"id": self.reward_id, "s": 1, "t": 4})
+
     def _handle_ui(self, api, interface, data):
         step = self.step
-        if interface == 74 and step == "reward_list" and isinstance(data.get("pr"), list):
+        if interface == 74 and step == "reward_list" and "pr" in data:
             matches = [
-                item["id"] for item in data["pr"]
-                if isinstance(item, dict) and item.get("el") == CASE_ID and item.get("td") == 4
-                and item.get("st") == 1 and type(item.get("id")) is int and item["id"] > 0
+                item["id"] for item in parse_reward_entries(data)
+                if item["raw"].get("el") == CASE_ID and item["raw"].get("td") == 4
+                and item["raw"].get("st") == 1 and item["id"] > 0
             ]
             if len(matches) != 1:
                 self.fail("В /reward нет единственной доступной награды с кейсом 43")
                 return
             self.reward_id = matches[0]
-            self._send(api, "reward_preview", 74, {"t": 4, "id": self.reward_id, "s": 2})
+            self._schedule("reward_preview", 74, {"id": self.reward_id, "s": 2, "t": 4})
         elif interface == 74 and data.get("t") == 4 and data.get("id") == self.reward_id:
             if step == "reward_preview" and data.get("s") == 2:
-                self._send(api, "reward_claim", 74, {"t": 4, "id": self.reward_id, "s": 1})
-            elif step == "reward_claim" and data.get("s") == 1:
-                self._send(api, "cases", 74, {"t": 3})
+                self._claim_reward()
+            elif step in ("reward_preview", "reward_claim") and data.get("s") == 1:
+                self._schedule("cases", 74, {"t": 3})
         elif interface == 73:
             self._handle_cases(api, data)
         elif interface == 127 and step == "close" and data.get("o") == 1:
@@ -405,16 +446,20 @@ class PromoRun:
             if not available:
                 self.fail("Сервер не показал бесплатный кейс 43")
                 return
-            self._send(api, "case_selected", 73, {"t": 1, "cs": CASE_ID})
+            self._schedule("case_selected", 73, {"cs": CASE_ID, "t": 1})
         elif step == "case_selected" and data.get("t") == 1 and data.get("cs", CASE_ID) == CASE_ID:
-            self._send(api, "case_result", 73, {"t": 2, "cs": CASE_ID, "type": 1})
+            self._schedule("case_result", 73, {"cs": CASE_ID, "t": 2, "type": 1})
         elif step == "case_result" and data.get("t") == 2 and data.get("s") == 1:
             prizes = data.get("pr")
+            if isinstance(prizes, list):
+                prizes = [p.get("id", p.get("awardId", p.get("i"))) if isinstance(p, dict) else p
+                          for p in prizes]
+                prizes = [int(p) if isinstance(p, str) and p.isdecimal() else p for p in prizes]
             if not isinstance(prizes, list) or not prizes or not all(type(p) is int and p > 0 for p in prizes):
                 self.fail("Сервер вернул неизвестный формат наград кейса")
                 return
             self.prizes = list(prizes)
-            self._send(api, "collection", 73, {"t": 3, "bt1": self.prizes})
+            self._schedule("collection", 73, {"bt1": self.prizes, "t": 3})
         elif step == "collection" and data.get("t") == 3 and data.get("s") == 1:
             self.collected = True
-            self._send(api, "close", 73, {"t": 4, "d": 1})
+            self._schedule("close", 73, {"d": 1, "t": 4})
