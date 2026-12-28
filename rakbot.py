@@ -22,7 +22,7 @@ from urllib.request import urlopen
 from zipfile import ZipFile
 import brversion
 import map_capture
-from promo import PromoRun
+from promo import PromoRun, is_tutorial_confirmation
 from autopumping import cbt2_setup, cbt2_transfer
 from chatmatch import parse_chat_line, is_repeatable, is_allowed_autotext
 from slava.tutorial import Tutorial, normalize, tutorial_scheduler
@@ -1360,21 +1360,6 @@ def launch(ip, port, nick, mode, password=None, proxy=None, tutorial=False, tuto
 
 
 
-def is_tutorial_confirmation(dialog):
-    if not isinstance(dialog, dict) or dialog.get("dialog_id") in (None, -1, 65535):
-        return False
-
-    def normalize(value):
-        return " ".join(re.sub(r"\{[0-9A-Fa-f]{6,8}\}", "", str(value or "")).casefold().split())
-
-    return (
-        normalize(dialog.get("dialog_title")) == "прекратить обучение?"
-        and normalize(dialog.get("dialog_button1")) == "прекратить"
-        and normalize(dialog.get("dialog_button2")) == "вернуться в обучение"
-        and "прекратить обучение" in normalize(dialog.get("dialog_info"))
-    )
-
-
 def worker(profile, mode, tutorial=False, tutorial_test=False, *,
            stop_event=None, proxy_override=None, handle=None, http_port_override=None,
            auto_upgrade=None, cbt2_goal=None, skip_prologue=True):
@@ -1391,6 +1376,7 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
     HeadlessBot = ensure_engine_runtime(ENGINE)
     from logic.json_ui import JsonUIConfig
     from logic.registration import RegistrationConfig
+    from samp.constants import RPC
     from samp.interfaces import InterfaceID
     from samp.parsers import RPC_PARSERS
     from samp.sync import PlayerSyncScheduler
@@ -1875,6 +1861,8 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
 
     @emitter.on("onReceiveRPC", sync=True)
     def on_unknown_rpc(api, rpc_id, payload):
+        if rpc_id == RPC.REQUEST_SPAWN and len(payload) == 1:
+            promo.on_training_spawn_grant(payload[0])
         if rpc_id == 313 and isinstance(payload, (bytes, bytearray)) and b"lvlup" in bytes(payload).lower():
             with lock:
                 cbt2_auto.on_audio_stream("lvlUp.ogg")
@@ -2152,6 +2140,10 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
             spawn_options = None
             cbt2_auto.on_spawn()
             note("Движок отправил RPC_SPAWN и запустил синхронизацию")
+
+    @emitter.on("OnSetPlayerHealth", sync=True)
+    def on_promo_health(api, health):
+        promo.on_training_health(health)
 
     @emitter.on("OnSetPosition", sync=True)
     def on_position(api, x, y, z):
@@ -2876,8 +2868,13 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
                 previous_promo = promo.snapshot
                 execute_control(bot.api, auth_state)
                 api = bot.api
-                promo.tick(api, spawned=(auth_state in ("authenticated", "submitted") and spawn_queued
-                                         and spawn_options is None))
+                promo.tick(
+                    api,
+                    spawned=(auth_state in ("authenticated", "submitted") and spawn_queued
+                             and spawn_options is None),
+                    training_active=(promo.active and
+                                     (tutorial_quest_active or (mode == "auto" and api.getbothealth() == 50))),
+                )
                 if promo.snapshot is not previous_promo:
                     control_dirty = True
                 next_chat_wait = None if promo.active else flush_paced_chat(api)
