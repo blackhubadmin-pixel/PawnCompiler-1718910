@@ -223,7 +223,8 @@ class PromoRun:
         self._advance(step)
         if step == "cases":
             self.case_command_at = now + 3
-            self.case_command_sent = False
+            self.case_route = "reward"
+            self.donate_seen = False
             self.case_menu_seen = False
         if step == "reward_preview":
             self.claim_after = now + 3
@@ -284,18 +285,8 @@ class PromoRun:
         # Drain pending responses first and never repeat the actual claim.
         if self.active and self.pending_ui:
             self._flush_ui(api, now)
-        elif (self.step == "cases" and not self.case_command_sent
-              and self.case_command_at <= now < self.deadline):
-            if not self.reward_closed:
-                if not api.session.send_json(74, {"c": 1}, packet_name="interface_close_reward"):
-                    self.fail("Не удалось закрыть /reward перед /casedonate")
-                    return
-                self.reward_closed = True
-                self.case_command_at = now + 0.5
-            else:
-                self.case_command_sent = True
-                self._publish("running", stage="Меню кейсов · /casedonate")
-                api.sendchat("/casedonate")
+        elif self.step == "cases" and self.case_command_at <= now < self.deadline:
+            self._navigate_cases(api, now)
         elif self.step == "reward_preview" and self.claim_after <= now < self.deadline:
             self._claim_reward()
 
@@ -336,7 +327,8 @@ class PromoRun:
                     self.fail("Нет диалога после /stopq и кнопки задания" if self.quest_button_sent else "Нет диалога после /stopq")
             elif self.step == "cases":
                 self.fail("Меню кейсов получено без списка бесплатных открытий" if self.case_menu_seen
-                          else "Меню кейсов не получено после /reward и /casedonate")
+                          else "Магазин открылся, но список кейсов не получен" if self.donate_seen
+                          else "Нет ответа меню кейсов или магазина после /donate")
             elif self.step == "reward_claim":
                 self.fail(f"/reward не подтвердил выдачу кейса 43 (ID награды {self.reward_id})")
             elif self.step == "promo_menu":
@@ -451,11 +443,52 @@ class PromoRun:
                 self._schedule("cases", 74, {"t": 3})
         elif interface == 73:
             self._handle_cases(api, data)
+        elif interface == 127 and step == "cases":
+            if data.get("o") == 1 and not self.donate_seen:
+                self.donate_seen = True
+                self.case_route = "shop"
+                self.case_command_at = time.monotonic() + 0.35
+            elif data.get("c") == 1 and self.case_route in ("shop", "transition"):
+                self.case_route = "transition"
+                self.case_command_at = time.monotonic() + 0.65
         elif interface == 127 and step == "close" and data.get("o") == 1:
             if api.session.send_json(127, {"c": 1}, packet_name="interface_donat_menu_close"):
                 self._finish("ok")
             else:
                 self.fail("Не удалось закрыть меню доната")
+
+    def _navigate_cases(self, api, now):
+        # Only navigate. The spin still requires a positive free count for case 43.
+        if self.case_route == "reward":
+            if not self.reward_closed:
+                if not api.session.send_json(74, {"c": 1}, packet_name="interface_close_reward"):
+                    self.fail("Не удалось закрыть /reward перед /casedonate")
+                    return
+                self.reward_closed = True
+                self.case_command_at = now + 0.5
+                return
+            self.case_route = "casedonate"
+            self.case_command_at = now + 3
+            self._publish("running", stage="Меню кейсов · /casedonate")
+            api.sendchat("/casedonate")
+        elif self.case_route == "casedonate":
+            self.case_route = "donate"
+            self.case_command_at = now + 3
+            self._publish("running", stage="Ожидание магазина · /donate")
+            api.sendchat("/donate")
+        elif self.case_route == "shop":
+            # First Donate2 navigation action used by CBT2.
+            self.case_route = "transition"
+            self.case_command_at = now + 1.5
+            self._publish("running", stage="Переход из магазина в кейсы")
+            if not api.session.send_json(127, {"c": 3}, packet_name="interface_cbt2"):
+                self.fail("Не удалось запросить раздел кейсов")
+        elif self.case_route in ("donate", "transition"):
+            self.case_route = "requested"
+            self.case_command_at = self.deadline
+            self._publish("running", stage="Запрос списка бесплатных кейсов")
+            if not api.session.send_json(73, {"t": 1}, packet_name="interface_case_open"):
+                self.fail("Не удалось запросить список кейсов")
 
     def _handle_cases(self, api, data):
         step = self.step
