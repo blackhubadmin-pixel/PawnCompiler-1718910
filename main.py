@@ -693,12 +693,14 @@ async def collect_promo_account(nick, run_id, shared, launch_task):
             # Account slots can be replaced by connection retries. Pin the worker
             # only once it has accepted the promo job, so actions aren't replayed.
             candidate = next(
-                (item for item in reversed(list(shared["bots"].values())) if item["nick"] == nick),
+                (item for item in reversed(list(shared["bots"].values())) if item.get("promo_original_nick", item["nick"]) == nick),
                 None,
             )
             if shared["stop_launch"]:
                 return {**result, "status": "error", "step": "launch",
                         "stage": "Запуск", "error": "Запуск остановлен"}
+            if candidate is not None:
+                result["nick"] = candidate["nick"]
             if candidate is not None and candidate["process"].poll() is None:
                 if read_state(candidate) in ("authenticated", "submitted"):
                     try:
@@ -1456,7 +1458,7 @@ async def advance_after_port(update, context):
         )
         return
     if data["mode"] in ("auto", "slava", "promo"):
-        choose_nick = rakbot.random_story_nick if data["mode"] == "slava" else rakbot.random_nick
+        choose_nick = rakbot.random_story_nick if data["mode"] in ("slava", "promo") else rakbot.random_nick
         used = set()
         accounts = []
         try:
@@ -2720,16 +2722,17 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, 
     if tutorial and not 1 <= len(accounts) <= slava_limit():
         raise ValueError("Invalid tutorial batch size")
     entries = shared["bots"]
-    used_story_nicks = {nick.casefold() for nick, _ in accounts} if tutorial else set()
+    used_story_nicks = {nick.casefold() for nick, _ in accounts} if tutorial or promo_batch else set()
+    promo_origins = {}
     previous = progress.text
     concurrency = batch_launch_concurrency(ip, port, mode)
     last_publish_at = 0.0
     publish_backoff_until = 0.0
     publish_busy = False
 
-    def replacement_story_nick(entry, attempt, end_state):
-        if (not tutorial or shared["stop_launch"] or entry.get("entered") or entry.get("stop_requested")
-                or entry["mode"] != "auto" or entry.get("password") is not None
+    def replacement_registration_nick(entry, attempt, end_state):
+        if (not (tutorial or promo_batch) or shared["stop_launch"] or entry.get("entered") or entry.get("stop_requested")
+                or entry["mode"] != "auto" or (not promo_batch and entry.get("password") is not None)
                 or attempt >= STORY_NICK_RETRY_LIMIT or end_state != "nickname_taken"):
             return None
         first = entry["nick"].partition("_")[0]
@@ -2738,6 +2741,8 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, 
         except ValueError:
             return None
         used_story_nicks.add(nick.casefold())
+        if promo_batch:
+            promo_origins[nick] = entry["promo_original_nick"]
         return nick
 
     async def publish(header="Поочерёдный запуск", *, force=True):
@@ -2874,6 +2879,7 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, 
                     }
                     if promo_batch:
                         entry["promo_batch"] = True
+                        entry["promo_original_nick"] = promo_origins.get(nick, nick)
                     entries[my_num] = entry
                     loop = asyncio.get_running_loop()
                     deadline = loop.time() + 65.0
@@ -2919,10 +2925,10 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, 
 
                     if not shared["stop_launch"] and not entry.get("entered"):
                         end_state = terminal_state or read_state(entry)
-                        replacement = replacement_story_nick(entry, nick_retries, end_state)
+                        replacement = replacement_registration_nick(entry, nick_retries, end_state)
                         if replacement:
                             entry["queued_retry"] = True
-                            pending.append((replacement, None, False, my_num, 0, nick_retries + 1))
+                            pending.append((replacement, password, False, my_num, 0, nick_retries + 1))
                             shared["batch_pending_count"] = len(pending)
                             await publish(f"Ник {nick} занят. Бот #{my_num} попробует фамилию {replacement.partition('_')[2]}.")
                             return
@@ -3162,6 +3168,7 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, 
                              "launch_pending": True}
                     if promo_batch:
                         entry["promo_batch"] = True
+                        entry["promo_original_nick"] = promo_origins.get(nick, nick)
                     entries[number] = entry
                     deadline = asyncio.get_running_loop().time() + 60
                     terminal_state = None
@@ -3183,7 +3190,7 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, 
                         await asyncio.sleep(1)
                     entry.pop("launch_pending", None)
                     end_state = terminal_state or read_state(entry)
-                    replacement = replacement_story_nick(entry, nick_retries, end_state)
+                    replacement = replacement_registration_nick(entry, nick_retries, end_state)
                     if replacement is None:
                         break
                     await stop_process(entry)
