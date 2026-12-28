@@ -407,3 +407,36 @@ class PromoTest(unittest.TestCase):
         self.ui(73, o=1, t=1, cc=[{"id": 43, "cot": 1}])
         self.assertEqual(self.run.step, "case_selected")
         self.assertNotIn("/casedonate", self.api.actions)
+
+    def test_donate_navigation_waits_for_free_case(self):
+        self.claim_case()
+        self.ui(74, c=1)
+        with patch("promo.time.monotonic", return_value=self.run.case_command_at) as clock:
+            self.tick()
+            clock.return_value += 3
+            self.tick()
+            self.assertEqual(self.api.actions[-1], "/donate")
+            self.ui(127, o=1)
+            clock.return_value += 0.4
+            self.tick()
+            self.assertEqual(self.api.actions[-1], (127, {"c": 3}))
+            self.ui(127, c=1)
+            clock.return_value += 0.15
+            self.ui(73, o=1, cc=[{"id": 43, "cot": 1}])
+            self.assertEqual(self.api.actions[-1], (73, {"cs": 43, "t": 1}))
+            self.ui(73, t=1, cs=43)
+            self.assertEqual(self.api.actions.count((73, {"cs": 43, "t": 2, "type": 1})), 1)
+            self.assertNotIn((73, {"t": 1}), self.api.actions)
+
+    def test_silent_shop_requests_list_once_without_spending(self):
+        self.claim_case()
+        self.ui(74, c=1)
+        with patch("promo.time.monotonic", return_value=self.run.case_command_at) as clock:
+            for _ in range(3):
+                self.tick()
+                clock.return_value += 3
+            self.tick()
+            self.assertEqual(self.api.actions.count((73, {"t": 1})), 1)
+            self.ui(73, cc=[{"id": 43, "cot": 0}])
+            self.assertEqual(self.run.snapshot["status"], "error")
+            self.assertEqual(self.api.actions[-1], (73, {"t": 1}))
