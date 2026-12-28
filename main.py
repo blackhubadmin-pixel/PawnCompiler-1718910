@@ -1582,6 +1582,8 @@ async def launch_accounts(update, context):
     context.bot_data["batch"] = secrets.token_hex(4)
     accounts = data.pop("accounts")
     count, ip, port, mode = data["count"], data["ip"], data["port"], data["mode"]
+    if promo_batch:
+        accounts = [(nick, "444444") for nick, _ in accounts]
     if tutorial or promo_batch:
         mode = "auto"
     data.clear()
