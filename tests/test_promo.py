@@ -32,7 +32,7 @@ class Game:
     def send_rpc_spawn(self):
         self.actions.append("spawn")
 
-    def send_json(self, interface, data):
+    def send_json(self, interface, data, *, packet_name=None):
         self.actions.append((interface, data))
         return True
 
@@ -49,6 +49,12 @@ class PromoTest(unittest.TestCase):
     def ui(self, interface, **data):
         self.run.on_ui(interface, data)
         self.tick()
+        self.flush_ui()
+
+    def flush_ui(self):
+        if self.run.pending_ui:
+            with patch("promo.time.monotonic", return_value=self.run.pending_ui[0]):
+                self.tick()
 
     def complete_training(self):
         self.tick(training=True)
@@ -309,3 +315,47 @@ class PromoTest(unittest.TestCase):
         self.assertIn("ID 0", self.run.snapshot["error"])
         self.assertEqual(self.api.actions.count("/promo"), 1)
         self.assertNotIn(("dialog", 1, 0, CODE), self.api.actions)
+
+    def test_missing_preview_claims_once_and_waits_for_matching_id(self):
+        self.activate_promo()
+        self.ui(74, o=1, pr=[{"id": 712, "el": 43, "td": 4, "st": 1}])
+        with patch("promo.time.monotonic", return_value=self.run.claim_after):
+            self.tick()
+            self.flush_ui()
+            self.ui(74, id=712, s=2, t=4)
+            self.ui(74, id=999, s=1, t=4)
+            self.assertEqual(self.run.step, "reward_claim")
+            self.ui(74, id=712, s=1, t=4)
+        self.assertEqual(self.api.actions.count((74, {"t": 4, "id": 712, "s": 1})), 1)
+        self.assertEqual(self.api.actions[-1], (74, {"t": 3}))
+
+    def test_early_claim_ack_does_not_repeat_claim(self):
+        self.activate_promo()
+        self.ui(74, o=1, pr=[{"id": 712, "el": 43, "td": 4, "st": 1}])
+        self.ui(74, id=712, s=1, t=4)
+        self.assertNotIn((74, {"t": 4, "id": 712, "s": 1}), self.api.actions)
+        self.assertEqual(self.api.actions[-1], (74, {"t": 3}))
+
+    def test_pcap_delay_and_late_grant_cancel_pending_claim(self):
+        self.activate_promo()
+        with patch("promo.time.monotonic", return_value=self.run.deadline - 14) as clock:
+            self.run.on_ui(74, {"pr": {"id": "712", "el": 43, "td": 4, "st": 1}})
+            self.tick()
+            clock.return_value += 1
+            self.tick()
+            self.assertEqual(self.api.actions[-1], "/reward")
+            clock.return_value += 0.07
+            self.tick()
+            self.assertEqual(self.api.actions[-1], (74, {"id": 712, "s": 2, "t": 4}))
+            clock.return_value += 3
+            self.tick()
+            self.ui(74, id=712, s=1, t=4)
+            self.assertEqual(self.api.actions[-1], (74, {"t": 3}))
+            self.assertNotIn((74, {"id": 712, "s": 1, "t": 4}), self.api.actions)
+
+    def test_cbt2_prize_objects(self):
+        self.claim_case()
+        self.ui(73, o=1, t=1, cc=[{"id": 43, "cot": 1}])
+        self.ui(73, t=1, cb=[])
+        self.ui(73, s=1, t=2, pr=[{"awardId": "9"}])
+        self.assertEqual(self.api.actions[-1], (73, {"bt1": [9], "t": 3}))
