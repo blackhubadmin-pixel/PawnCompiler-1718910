@@ -1,5 +1,6 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from importlib.util import find_spec
 
 from promo import CODE, POST_TRAINING_SCENE_WINDOW, PromoRun
 
@@ -107,9 +108,12 @@ class PromoTest(unittest.TestCase):
 
     def test_lost_first_command_and_two_dialogs(self):
         self.tick(training=True)
-        with patch("promo.time.monotonic", return_value=self.run.stopq_retry_at):
-            self.tick()
-        self.assertEqual(self.api.actions, ["/stopq"] * 2)
+        with patch("promo.open_quest_menu") as button:
+            with patch("promo.time.monotonic", return_value=self.run.stopq_retry_at):
+                self.tick()
+                self.tick()
+            button.assert_called_once_with(self.api)
+        self.assertEqual(self.api.actions, ["/stopq"])
         self.api.show(2, "Обучение", "Продолжить\nПрекратить обучение")
         self.tick()
         self.assertEqual(self.api.actions[-1], ("dialog", 1, 1, "Прекратить обучение"))
@@ -118,7 +122,24 @@ class PromoTest(unittest.TestCase):
         self.assertEqual(self.api.actions[-1], ("dialog", 1, 0, ""))
         with patch("promo.time.monotonic", return_value=self.run.stopq_retry_at + 1):
             self.tick()
-        self.assertEqual(len(self.api.actions), 4)
+        self.assertEqual(len(self.api.actions), 3)
+
+    @unittest.skipUnless(find_spec("samp"), "Requires PyRakBR")
+    def test_quest_button_matches_capture_when_command_is_ignored(self):
+        self.api.connected = True
+        self.api._sender = Mock()
+        self.tick(training=True)
+        self.assertEqual(self.api.actions, ["/stopq"])
+        self.api._sender.send.assert_not_called()
+        with patch("promo.time.monotonic", return_value=self.run.stopq_retry_at):
+            self.tick()
+            self.tick()
+        self.api._sender.send.assert_called_once_with(
+            bytes.fromhex("0b9df1407000000030"), rpc_name="picked_up_interact")
+        self.api.show(2, "Управление заданием", "1. Назад\n2. Прекратить прохождение")
+        self.tick()
+        self.assertEqual(self.api.actions[-1], ("dialog", 1, 1, "2. Прекратить прохождение"))
+        self.assertNotIn("/promo", self.api.actions)
 
     def test_limit_and_unrelated_dialog(self):
         self.tick(training=True)
@@ -126,7 +147,7 @@ class PromoTest(unittest.TestCase):
         for offset in (4, 8, 12, 16):
             with patch("promo.time.monotonic", return_value=self.run.deadline - 15 + offset):
                 self.tick()
-        self.assertEqual(self.api.actions, ["/stopq"] * 3)
+        self.assertEqual(self.api.actions, ["/stopq"])
         self.assertIn("ID 0", self.run.snapshot["error"])
 
     def test_sends_stopq_even_if_the_initial_quest_signal_is_missing(self):
