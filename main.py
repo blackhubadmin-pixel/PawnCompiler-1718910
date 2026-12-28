@@ -798,15 +798,22 @@ def promo_caption(accounts):
             winners.append(account["nick"])
         if not rewards or any(not r.get("name") for r in rewards):
             unknown += 1
-    lines.extend([
-        "", "💰 Денежные награды",
-        f"1.000.000 ₽ × {drops[2]}",
-        f"300.000 ₽ × {drops[1]}",
-        "", "🔫 Оружие",
-        f"Старина × {drops[11]}",
-        f"М-67 × {drops[12]}",
-        f"Лямбда-3 × {drops[13]}",
-    ])
+    total = drops[2] * 1_000_000 + drops[1] * 300_000
+    amount = f"{total:,}".replace(",", ".")
+    weapons = [
+        f"{name} × {drops[award_id]}"
+        for award_id, name in ((11, "Старина"), (12, "М-67"), (13, "Лямбда-3"))
+        if drops[award_id]
+    ]
+    if unknown == len(accounts):
+        lines.extend(["💰 Сумма виртов неизвестна", "🔫 Нет данных об оружии"])
+    else:
+        scope = "по известным наградам" if unknown else "всего"
+        lines.append(f"💰 Виртов {scope} — {amount} ₽")
+        if weapons:
+            lines.append("🔫 Выпало оружие — " + ", ".join(weapons))
+        else:
+            lines.append("🔫 Среди известных наград оружия нет" if unknown else "🔫 Оружие не выпало")
     if winners:
         lines.extend(["", "✅ М-67 выпало у игроков", *winners[:10]])
         if len(winners) > 10:
