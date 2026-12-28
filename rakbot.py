@@ -1864,6 +1864,8 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
 
     @emitter.on("onSendRPC", sync=True)
     def on_test_send_rpc(api, rpc_id, payload):
+        if promo.step == "promo_menu" and rpc_id == RPC.SERVER_COMMAND and payload[4:] == b"/promo":
+            promo.promo_rpc_seen = True
         if tutorial_test:
             with lock:
                 record_test_event("rpc_sent", rpc_id=rpc_id, bytes=len(payload))
