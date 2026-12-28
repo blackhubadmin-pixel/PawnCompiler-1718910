@@ -116,6 +116,7 @@ class PromoRun:
         if self.active:
             return False
         self.pending_ui = None
+        self.reward_closed = False
         self.promo_attempts = 0
         self.promo_rpc_seen = False
         self.promo_dialog = None
@@ -156,6 +157,8 @@ class PromoRun:
             elif data.get("o") == 1 and "спасибо за активацию" in plain(data.get("m")).casefold():
                 self.promo_gift_open = True
         elif self.active and interface in (73, 74, 127):
+            if interface == 74 and data.get("c") == 1:
+                self.reward_closed = True
             self.events.append((self.step, interface, data))
         elif interface == 39:
             self._training_event("quest", data)
@@ -217,6 +220,10 @@ class PromoRun:
             return
         self.pending_ui = None
         self._advance(step)
+        if step == "cases":
+            self.case_command_at = now + 3
+            self.case_command_sent = False
+            self.case_menu_seen = False
         if step == "reward_preview":
             self.claim_after = now + 3
         if not api.session.send_json(interface, data, packet_name=packet_name):
@@ -276,6 +283,18 @@ class PromoRun:
         # Drain pending responses first and never repeat the actual claim.
         if self.active and self.pending_ui:
             self._flush_ui(api, now)
+        elif (self.step == "cases" and not self.case_command_sent
+              and self.case_command_at <= now < self.deadline):
+            if not self.reward_closed:
+                if not api.send_json(74, {"c": 1}):
+                    self.fail("Не удалось закрыть /reward перед /casedonate")
+                    return
+                self.reward_closed = True
+                self.case_command_at = now + 0.5
+            else:
+                self.case_command_sent = True
+                self._publish("running", stage="Меню кейсов · /casedonate")
+                api.sendchat("/casedonate")
         elif self.step == "reward_preview" and self.claim_after <= now < self.deadline:
             self._claim_reward()
 
@@ -314,6 +333,9 @@ class PromoRun:
                     self.fail(f"После /stopq не распознан диалог ID {self.unexpected_dialog}")
                 else:
                     self.fail("Нет диалога после /stopq и кнопки задания" if self.quest_button_sent else "Нет диалога после /stopq")
+            elif self.step == "cases":
+                self.fail("Меню кейсов получено без списка бесплатных открытий" if self.case_menu_seen
+                          else "Меню кейсов не получено после /reward и /casedonate")
             elif self.step == "reward_claim":
                 self.fail(f"/reward не подтвердил выдачу кейса 43 (ID награды {self.reward_id})")
             elif self.step == "promo_menu":
@@ -436,11 +458,14 @@ class PromoRun:
 
     def _handle_cases(self, api, data):
         step = self.step
-        if step == "cases" and data.get("o") == 1 and data.get("t") == 1:
+        if step == "cases" and data.get("c") != 1:
+            self.case_menu_seen = True
             counts = data.get("cc")
-            available = isinstance(counts, list) and any(
-                isinstance(item, dict) and item.get("id") == CASE_ID
-                and type(item.get("cot")) is int and item["cot"] > 0
+            if not isinstance(counts, list):
+                return
+            available = any(
+                isinstance(item, dict) and str(item.get("id")) == str(CASE_ID)
+                and str(item.get("cot")).isdecimal() and int(item["cot"]) > 0
                 for item in counts
             )
             if not available:
