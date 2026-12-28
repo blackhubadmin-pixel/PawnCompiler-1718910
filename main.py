@@ -41,8 +41,8 @@ def allowed(update):
     return update.effective_user.id == int(os.environ["BOT_OWNER_ID"])
 
 
-def max_bots():
-    limit = int(os.environ.get("BOT_MAX", "1"))
+def max_bots(default=1):
+    limit = int(os.environ.get("BOT_MAX", str(default)))
     if limit < 1:
         raise ValueError("BOT_MAX must be a positive integer")
     return limit
@@ -53,10 +53,10 @@ def bots(context):
 
 
 def running(context):
-    task = context.bot_data.get("launch_task")
-    return (task is not None and not task.done()) or any(
-        item["process"].poll() is None for item in bots(context).values()
-    )
+    return any(
+        task is not None and not task.done()
+        for task in (context.bot_data.get("launch_task"), context.bot_data.get("promo_task"))
+    ) or any(item["process"].poll() is None for item in bots(context).values())
 
 
 _RSS_KIB_CACHE: dict[int, tuple[float, int]] = {}
@@ -667,8 +667,11 @@ def queue_bot_control(entry, action, value):
     return True
 
 
-async def collect_promo_account(entry, run_id):
+async def collect_promo_account(entry, run_id, shared):
     result = {"nick": entry["nick"], "rewards": [], "collected": False}
+    if entry.get("process") is None:
+        reason = "Запуск остановлен" if shared["stop_launch"] else "Аккаунт не запустился"
+        return {**result, "status": "error", "step": "launch", "stage": "Запуск", "error": reason}
     deadline = time.monotonic() + 60
     queued = False
     while time.monotonic() < deadline:
@@ -679,7 +682,7 @@ async def collect_promo_account(entry, run_id):
                 if result["status"] in ("ok", "error"):
                     return result
 
-        if entry["process"].poll() is not None:
+        if shared["stop_launch"] or entry["process"].poll() is not None:
             result.setdefault("step", "spawn")
             result.setdefault("stage", "Первый спавн")
             return {**result, "status": "error", "error": "Игровой клиент остановился"}
@@ -704,9 +707,16 @@ async def collect_promo_account(entry, run_id):
     return {**result, "status": "error", "error": error}
 
 
-async def send_promo_report(chat, entries, run_id):
-    accounts = await asyncio.gather(*(collect_promo_account(entry, run_id) for entry in entries))
+async def send_promo_report(chat, shared, launch_task, nicks, ip, port):
+    while not shared["batch_queue_settled"] and not launch_task.done():
+        await asyncio.sleep(0.75)
+    launched = {entry["nick"]: dict(entry) for entry in shared["bots"].values()}
+    run_id = secrets.token_hex(8)
+    accounts = await asyncio.gather(*(
+        collect_promo_account(launched.get(nick, {"nick": nick}), run_id, shared) for nick in nicks
+    ))
     report = {
+        "server": f"{ip}:{port}",
         "promo_code": PROMO_CODE,
         "case_id": PROMO_CASE_ID,
         "case_name": PROMO_CASE_NAME,
@@ -717,30 +727,6 @@ async def send_promo_report(chat, entries, run_id):
     caption = f"Промокод {PROMO_CODE}. Награда получена на {completed} из {len(accounts)} аккаунтов."
     with BytesIO(text.encode("utf-8")) as document:
         await chat.send_document(document=document, filename="rewards.json", caption=caption)
-
-
-async def start_promo(update, context):
-    shared = context.bot_data
-    task = shared.get("promo_task")
-    if task is not None and not task.done():
-        await show_screen(update, "Промокод уже обрабатывается.", reply_markup=menu())
-        return
-    entries = [
-        dict(entry) for entry in bots(context).values()
-        if entry["process"].poll() is None
-    ]
-    if not entries:
-        await show_screen(update, "Сейчас нет запущенных RakBot.", reply_markup=menu())
-        return
-    context.user_data.clear()
-    run_id = secrets.token_hex(8)
-    shared["promo_task"] = context.application.create_task(
-        send_promo_report(update.effective_chat, entries, run_id), update=update,
-    )
-    await show_screen(
-        update, f"Промокод {PROMO_CODE} запущен для {len(entries)} аккаунтов. Отчёт придёт в rewards.json.",
-        reply_markup=menu(),
-    )
 
 
 def broadcast_manage(shared):
@@ -1287,6 +1273,11 @@ async def begin_mode(update, context, mode):
                           "в формате IP:порт. Используйте сервер, где разрешены боты.",
                           reply_markup=keyboard([[("↩ Отмена", "menu")]]))
         return
+    if mode == "promo":
+        context.user_data.update(step="ip", mode=mode)
+        await show_screen(update, "Промо-М67\nВведите публичный IP игрового сервера или IP:порт.",
+                          reply_markup=keyboard([[("↩ Отмена", "menu")]]))
+        return
     if mode == "existing":
         context.user_data.update(step="ip", mode=mode, count=1, accounts=[])
         await show_screen(update, "Введите IP-адрес игрового сервера:", reply_markup=keyboard([[("↩ Отмена", "menu")]]))
@@ -1301,13 +1292,18 @@ async def begin_mode(update, context, mode):
 
 async def set_count(update, context, value):
     data = context.user_data
-    limit = max_bots()
-    if data.get("step") != "count" or data.get("mode") != "auto":
+    mode = data.get("mode")
+    if (mode, data.get("step")) not in (("auto", "count"), ("promo", "promo_count")):
         return
+    limit = max_bots(default=5) if mode == "promo" else max_bots()
     if not value.isascii() or not value.isdecimal() or len(value) > len(str(limit)) or not 1 <= int(value) <= limit:
         await show_screen(update, f"Введите целое число от 1 до {limit}:")
         return
-    data.update(count=int(value), accounts=[], step="ip")
+    data.update(count=int(value), accounts=[])
+    if mode == "promo":
+        await advance_after_port(update, context)
+        return
+    data["step"] = "ip"
     await show_screen(update, "Введите IP-адрес игрового сервера (например, 80.66.82.51):", reply_markup=keyboard([[("↩ Отмена", "menu")]]))
 
 
@@ -1406,7 +1402,15 @@ def parse_server_endpoint(value):
 
 async def advance_after_port(update, context):
     data = context.user_data
-    if data["mode"] in ("auto", "slava"):
+    if data["mode"] == "promo" and "count" not in data:
+        data["step"] = "promo_count"
+        limit = max_bots(default=5)
+        await show_screen(
+            update, f"Сервер {data['ip']}:{data['port']}\nВведите количество аккаунтов от 1 до {limit}.",
+            reply_markup=keyboard([[("↩ Отмена", "menu")]]),
+        )
+        return
+    if data["mode"] in ("auto", "slava", "promo"):
         choose_nick = rakbot.random_story_nick if data["mode"] == "slava" else rakbot.random_nick
         used = set()
         accounts = []
@@ -1454,7 +1458,7 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await receive_control(update, context, value)
     elif data.get("step") in ("manage_follow", "manage_repeat", "manage_spawn"):
         await receive_manage(update, context, value)
-    elif data.get("step") == "count":
+    elif data.get("step") in ("count", "promo_count"):
         await set_count(update, context, value)
     elif data.get("step") == "cbt2_test_endpoint":
         try:
@@ -1540,9 +1544,10 @@ async def accept_password(update, context, password):
 async def launch_accounts(update, context):
     data = context.user_data
     tutorial = data["mode"] == "slava"
-    if tutorial and update.effective_chat.type != "private":
+    promo_batch = data["mode"] == "promo"
+    if (tutorial or promo_batch) and update.effective_chat.type != "private":
         return
-    limit = slava_limit() if tutorial else max_bots()
+    limit = slava_limit() if tutorial else max_bots(default=5 if promo_batch else 1)
     if running(context) or not 1 <= data["count"] <= limit or len(data["accounts"]) != data["count"]:
         data.clear()
         await show_screen(update, "Запуск недоступен. Проверьте лимит и остановите текущие процессы.", reply_markup=menu())
@@ -1559,7 +1564,7 @@ async def launch_accounts(update, context):
     context.bot_data["batch"] = secrets.token_hex(4)
     accounts = data.pop("accounts")
     count, ip, port, mode = data["count"], data["ip"], data["port"], data["mode"]
-    if tutorial:
+    if tutorial or promo_batch:
         mode = "auto"
     data.clear()
     shared = context.bot_data
@@ -1575,15 +1580,25 @@ async def launch_accounts(update, context):
     if tutorial:
         names = "\n".join(f"{i}. {nick}" for i, (nick, _) in enumerate(accounts, 1))
         message = f"👴 Квесты Дяди Славы · {ip}:{port}\nВ очереди {count}\n{names}"
+    elif promo_batch:
+        message = f"Промо-М67 · {ip}:{port}\nВ очереди {count}. Награды придут в rewards.json."
     else:
         message = "🚀 Запуск начат. Следите за отдельным сообщением очереди или откройте статус."
     await show_screen(update, message + proxy_warn, reply_markup=menu())
     progress = await update.effective_chat.send_message(
         "📡 Статус подключений\n\nПодготовка запуска\n\n" + batch_summary(shared)
     )
+    promo_nicks = [nick for nick, _ in accounts] if promo_batch else []
+    launch_options = {"promo_batch": True} if promo_batch else {}
     shared["launch_task"] = asyncio.create_task(
-        run_batch(shared, accounts, ip, port, mode, progress, tutorial)
+        run_batch(shared, accounts, ip, port, mode, progress, tutorial, **launch_options)
     )
+    if promo_batch:
+        shared["promo_task"] = context.application.create_task(
+            send_promo_report(update.effective_chat, shared, shared["launch_task"], promo_nicks, ip, port),
+            update=update,
+        )
+        return
     texts, interval = message_options()
     if not tutorial and auto_messages_enabled() and texts:
         shared["message_bot"] = "auto"
@@ -2653,7 +2668,8 @@ async def send_story_batch_report(progress, entries, ip, port):
         logging.getLogger(__name__).error("Slava report delivery failed: %s", type(exc).__name__)
 
 
-async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
+async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, *, promo_batch=False):
+    launch_options = {"auto_upgrade": False} if promo_batch else {}
     if tutorial and not 1 <= len(accounts) <= slava_limit():
         raise ValueError("Invalid tutorial batch size")
     entries = shared["bots"]
@@ -2791,7 +2807,7 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
                         return
                     try:
                         process, status = await asyncio.to_thread(
-                            rakbot.launch, ip, port, nick, launch_mode, password, None, tutorial
+                            rakbot.launch, ip, port, nick, launch_mode, password, None, tutorial, **launch_options
                         )
                     except Exception as exc:
                         logging.getLogger(__name__).error("RakBot launch failed: %s", type(exc).__name__)
@@ -3083,7 +3099,9 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False):
                     break
                 shared["batch_attempted"] = number
                 try:
-                    process, status = await asyncio.to_thread(rakbot.launch, ip, port, nick, launch_mode, password, proxy, tutorial)
+                    process, status = await asyncio.to_thread(
+                        rakbot.launch, ip, port, nick, launch_mode, password, proxy, tutorial, **launch_options
+                    )
                 except Exception as exc:
                     logging.getLogger(__name__).error("RakBot launch failed: %s", type(exc).__name__)
                     break
@@ -3912,7 +3930,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     elif action == "resources":
         await show_screen(update, "Ресурсы хостинга\n\n" + resource_summary(context.bot_data) + memory_summary(context.bot_data), reply_markup=menu())
     elif action == "promo":
-        await start_promo(update, context)
+        await begin_mode(update, context, "promo")
     elif action == "manage":
         await show_manage(update, context)
     elif action in ("manage:follow", "manage:repeat"):
