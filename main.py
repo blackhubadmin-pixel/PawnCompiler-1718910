@@ -823,6 +823,49 @@ def promo_caption(accounts):
     return "\n".join(lines)
 
 
+def report_channel_key():
+    return "reward_channel_" + os.environ["BOT_OWNER_ID"]
+
+
+async def setchannel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if (not update.effective_chat or update.effective_chat.type != "private"
+            or not update.effective_user or update.effective_user.id != int(os.environ["BOT_OWNER_ID"])):
+        return
+    message = update.effective_message
+    args = context.args or []
+    key = report_channel_key()
+    if args == ["off"]:
+        save_settings(**{key: None})
+        await message.reply_text("Отправка отчётов в канал отключена.")
+        return
+    origin = getattr(message.reply_to_message, "forward_origin", None)
+    if not args and getattr(origin, "type", None) == "channel":
+        target = origin.chat.id
+    elif len(args) == 1 and re.fullmatch(r"-100[0-9]{1,13}", args[0]):
+        target = int(args[0])
+    else:
+        await message.reply_text(
+            f"Канал отчётов — {load_settings().get(key) or 'не задан'}.\n"
+            "Ответьте командой /setchannel на пересланный пост или укажите /setchannel -100…\n"
+            "Участники увидят пароли в rewards.json. Отключение — /setchannel off")
+        return
+    try:
+        channel = await context.bot.get_chat(target)
+        if channel.type != "channel" or channel.username:
+            await message.reply_text("Для отчёта с паролями выберите закрытый канал.")
+            return
+        member = await context.bot.get_chat_member(target, context.bot.id)
+        if not getattr(member, "can_post_messages", False):
+            await message.reply_text("Дайте боту право публиковать сообщения в канале.")
+            return
+    except TelegramError:
+        await message.reply_text("Не удалось проверить канал. Проверьте ID и права бота.")
+        return
+    save_settings(**{key: target})
+    await message.reply_text(f"Отчёты с паролями будут отправляться в «{channel.title}» ({target}). "
+                             "Отключение — /setchannel off")
+
+
 async def send_promo_report(chat, shared, launch_task, nicks, ip, port):
     if chat.type != "private":
         return
@@ -850,8 +893,26 @@ async def send_promo_report(chat, shared, launch_task, nicks, ip, port):
     ]
     text = json.dumps(report, ensure_ascii=False, indent=2)
     caption = promo_caption(accounts)
-    with BytesIO(text.encode("utf-8")) as document:
+    payload = text.encode("utf-8")
+    with BytesIO(payload) as document:
         await chat.send_document(document=document, filename="rewards.json", caption=caption)
+    key = report_channel_key()
+    target = load_settings().get(key)
+    if type(target) is not int or target >= 0:
+        return
+    try:
+        bot = chat.get_bot()
+        channel = await bot.get_chat(target)
+        if channel.type != "channel" or channel.username:
+            await chat.send_message("Отчёт не опубликован. Канал больше не является закрытым.")
+            return
+        if load_settings().get(key) != target:
+            return
+        with BytesIO(payload) as document:
+            await bot.send_document(chat_id=target, document=document, filename="rewards.json",
+                                    caption=caption, protect_content=True)
+    except TelegramError:
+        await chat.send_message("Не удалось отправить rewards.json в канал. Проверьте права бота.")
 
 
 def broadcast_manage(shared):
@@ -4203,6 +4264,7 @@ def main() -> None:
         .post_stop(shutdown)
         .build()
     )
+    app.add_handler(CommandHandler("setchannel", setchannel_command, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("setadmin", setadmin_command, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("start", start, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("status", status_command, filters=filters.ChatType.PRIVATE))
