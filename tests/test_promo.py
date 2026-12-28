@@ -359,3 +359,31 @@ class PromoTest(unittest.TestCase):
         self.ui(73, t=1, cb=[])
         self.ui(73, s=1, t=2, pr=[{"awardId": "9"}])
         self.assertEqual(self.api.actions[-1], (73, {"bt1": [9], "t": 3}))
+
+    def test_casedonate_once_after_silent_reward_menu(self):
+        self.claim_case()
+        with patch("promo.time.monotonic", return_value=self.run.case_command_at) as clock:
+            self.tick()
+            self.assertEqual(self.api.actions[-1], (74, {"c": 1}))
+            clock.return_value += 0.5
+            self.tick()
+            self.tick()
+            self.assertEqual(self.api.actions.count("/casedonate"), 1)
+            self.ui(73, o=1)
+            self.ui(73, cc=[{"id": "43", "cot": "1"}])
+            self.assertEqual(self.api.actions[-1], (73, {"cs": 43, "t": 1}))
+
+    def test_casedonate_does_not_close_already_closed_rewards(self):
+        self.claim_case()
+        self.ui(74, c=1)
+        with patch("promo.time.monotonic", return_value=self.run.case_command_at):
+            self.tick()
+        self.assertEqual(self.api.actions[-1], "/casedonate")
+        self.assertNotIn((74, {"c": 1}), self.api.actions)
+
+    def test_late_case_list_cancels_command(self):
+        self.claim_case()
+        with patch("promo.time.monotonic", return_value=self.run.case_command_at):
+            self.ui(73, cc=[{"id": 43, "cot": 1}])
+        self.assertNotIn("/casedonate", self.api.actions)
+        self.assertEqual(self.run.step, "case_selected")
