@@ -277,3 +277,35 @@ class PromoTest(unittest.TestCase):
         with patch("promo.time.monotonic", return_value=self.run.reward_ready_at):
             self.tick()
         self.assertEqual(self.api.actions[-1], "/reward")
+
+    def test_promo_retry_then_branded_menu(self):
+        self.complete_training()
+        with patch("promo.time.monotonic", return_value=self.run.promo_retry_at):
+            self.tick()
+            self.tick()
+        self.assertEqual(self.api.actions.count("/promo"), 2)
+        self.api.show(4, "BLACK RUSSIA | Промокоды", "#1 Активировать  промокод")
+        self.tick()
+        self.assertEqual(self.api.actions[-1], ("dialog", 1, 0, "#1 Активировать  промокод"))
+        self.api.show(1, "Активация промокода", "Введите ваш промокод")
+        self.tick()
+        self.tick()
+        self.assertEqual(self.api.actions.count(("dialog", 1, 0, CODE)), 1)
+
+    def test_promo_opens_input_directly(self):
+        self.complete_training()
+        self.api.show(1, "Промокод", "Введите промокод:")
+        self.tick()
+        self.assertEqual(self.api.actions[-1], ("dialog", 1, 0, CODE))
+        self.assertEqual(self.run.step, "promo_confirm")
+
+    def test_other_input_blocks_promo_retry(self):
+        self.complete_training()
+        self.api.show(1, "Регистрация", "Введите пароль")
+        with patch("promo.time.monotonic", return_value=self.run.promo_retry_at):
+            self.tick()
+        with patch("promo.time.monotonic", return_value=self.run.deadline + 1):
+            self.tick()
+        self.assertIn("ID 0", self.run.snapshot["error"])
+        self.assertEqual(self.api.actions.count("/promo"), 1)
+        self.assertNotIn(("dialog", 1, 0, CODE), self.api.actions)
