@@ -677,6 +677,14 @@ async def collect_promo_account(nick, run_id, shared, launch_task):
             snapshot = read_status(entry).get("promo")
             if isinstance(snapshot, dict) and snapshot.get("run_id") == run_id:
                 result.update({key: value for key, value in snapshot.items() if key != "run_id"})
+                if result["status"] == "ok" and result.get("collected") and entry.get("promo_batch"):
+                    # Mark this as intentional before either launch loop sees the disconnect.
+                    entry["stop_requested"] = True
+                    entry["promo_completed"] = dict(snapshot)
+                    try:
+                        await stop_process(entry)
+                    except (OSError, TimeoutExpired):
+                        logging.getLogger(__name__).exception("Failed to stop completed promo client")
                 if result["status"] in ("ok", "error"):
                     return result
 
@@ -2936,7 +2944,7 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, 
                             break
                         await asyncio.sleep(0.25)
 
-                    if not shared["stop_launch"] and not entry.get("entered"):
+                    if not shared["stop_launch"] and not entry.get("entered") and not entry.get("stop_requested"):
                         end_state = terminal_state or read_state(entry)
                         replacement = replacement_registration_nick(entry, nick_retries, end_state)
                         if replacement:
@@ -3399,7 +3407,9 @@ def format_status(number, entry):
         "kicked": "Сервер разорвал соединение",
 
     }
-    if not alive:
+    if not alive and entry.get("promo_completed"):
+        heading = "✅ Награда получена, бот вышел из игры"
+    elif not alive:
         heading = f"🔴 Процесс завершён (код {process.returncode})"
     elif in_world:
         heading = "🟢 В игре — получены координаты и игровые задания"
@@ -3429,7 +3439,7 @@ def format_status(number, entry):
     if entry.get("launch_timeout"):
         lines.append("Превышено время ожидания входа (60 сек.)")
 
-    promo = details.get("promo")
+    promo = entry.get("promo_completed") or details.get("promo")
     if entry.get("promo_batch") or isinstance(promo, dict):
         lines.extend(["", f"🎁 Промо-М67 · {PROMO_CODE}"])
         if isinstance(promo, dict):
