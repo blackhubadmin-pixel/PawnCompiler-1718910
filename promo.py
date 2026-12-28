@@ -57,7 +57,7 @@ def is_tutorial_confirmation(dialog):
     accept = dialog_text(dialog, "dialog_button1")
     decline = dialog_text(dialog, "dialog_button2")
     return (
-        title == "прекратить обучение"
+        title.split("|")[-1].strip() in ("прекратить обучение", "прекратить прохождение обучения")
         and accept in ("да", "прекратить", "прекратить обучение")
         and decline in ("", "нет", "вернуться в обучение", "отмена")
     )
@@ -91,6 +91,9 @@ class PromoRun:
     def start(self, run_id):
         if self.active:
             return False
+        self.stopq_attempts = 0
+        self.stopq_retry_at = 0
+        self.unexpected_dialog = None
         self.events.clear()
         self.dialog_stamp = None
         self.reward_id = None
@@ -157,7 +160,8 @@ class PromoRun:
             "run_id": self.snapshot["run_id"],
             "status": status,
             "step": self.step,
-            "stage": STEPS[self.step],
+            "stage": (f"Диалог /stopq · попытка {self.stopq_attempts}/3"
+                      if self.step == "quest_menu" else STEPS[self.step]),
             "rewards": rewards,
             "collected": self.collected,
             **fields,
@@ -204,7 +208,9 @@ class PromoRun:
         if self.step == "quest_ready":
             if self.cinematic_pending:
                 self._advance("cinematic")
-            elif training_active or now >= self.deadline:
+            elif (training_active or now >= self.deadline) and now >= self.cinematic_closed_at + 1.5:
+                self.stopq_attempts = 1
+                self.stopq_retry_at = now + 3.5
                 self.dialog_stamp = (api.GetDialog() or {}).get("updated_at")
                 self._advance("quest_menu")
                 api.sendchat("/stopq")
@@ -213,6 +219,8 @@ class PromoRun:
             if (dialog.get("dialog_id") not in (None, -1, 65535)
                     and dialog.get("updated_at") != self.dialog_stamp):
                 self._handle_dialog(api, dialog)
+                if self.step == "quest_menu":
+                    self.unexpected_dialog = dialog.get("dialog_id")
 
         while self.active and self.events:
             step, interface, data = self.events.popleft()
@@ -220,6 +228,14 @@ class PromoRun:
                 self._handle_training_event(api, interface, data)
             elif step == self.step:
                 self._handle_ui(api, interface, data)
+
+        if (self.step == "quest_menu" and self.quest_chat_at is None
+                and self.stopq_attempts < 3 and not self.cinematic_pending
+                and max(self.stopq_retry_at, self.cinematic_closed_at + 1.5) <= now < self.deadline):
+            self.stopq_attempts += 1
+            self.stopq_retry_at = now + 3.5
+            self._publish("running")
+            api.sendchat("/stopq")
 
         if self.step in TRAINING_STEPS and self.quest_chat_at is not None and not self.cinematic_pending:
             # Minsk's seasonal cinematic can start shortly after the quest-end message.
@@ -236,7 +252,14 @@ class PromoRun:
             self._finish_promo_popup(api)
 
         if self.active and self.step != "quest_ready" and time.monotonic() >= self.deadline:
-            if self.step == "quest_exit":
+            if self.step == "quest_menu":
+                if self.quest_chat_at is not None:
+                    self.fail("Пролог завершён, ожидание окончания катсцены")
+                elif self.unexpected_dialog is not None:
+                    self.fail(f"После /stopq не распознан диалог ID {self.unexpected_dialog}")
+                else:
+                    self.fail(f"После /stopq нет нового диалога. Попыток: {self.stopq_attempts}")
+            elif self.step == "quest_exit":
                 self._finish(
                     "error", error="В чате не получено подтверждение завершения пролога",
                     quest_closed=self.quest_closed, health_restored=self.quest_health_restored,
@@ -291,8 +314,10 @@ class PromoRun:
             self._reply(api, "promo_popup", dialog, 0, "")
         elif self.step in TRAINING_STEPS and is_tutorial_confirmation(dialog):
             self._reply(api, "quest_exit", dialog, 0, "")
-        elif self.step == "quest_menu" and title == "управление заданием" and style in (2, 4, 5):
-            row = self._find_row(dialog, "прекратить прохождение") or self._find_row(dialog, "прекратить обучение")
+        elif self.step == "quest_menu" and style in (2, 4, 5):
+            row = self._find_row(dialog, "прекратить обучение")
+            if not row and ("задани" in title or "обучен" in title or "пролог" in title):
+                row = self._find_row(dialog, "прекратить прохождение")
             if row:
                 self._reply(api, "quest_exit", dialog, *row)
 
