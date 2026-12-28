@@ -1,4 +1,5 @@
 import asyncio
+from collections import Counter
 from io import BytesIO
 from html import escape
 import json
@@ -786,28 +787,32 @@ async def collect_promo_account(nick, run_id, shared, launch_task):
 def promo_caption(accounts):
     completed = sum(a["status"] == "ok" for a in accounts)
     lines = [f"Промокод {PROMO_CODE}. Награда получена на {completed} из {len(accounts)} аккаунтов."]
+    drops = Counter()
     winners = []
     unknown = 0
     for account in accounts:
         rewards = account.get("rewards") or []
-        # Case 43 lists M-6-7 as award 12. Its count field is not a drop total.
+        # Count each rolled award once, regardless of its denomination or item count.
+        drops.update(r.get("award_id") for r in rewards)
         if any(r.get("award_id") == 12 for r in rewards):
             winners.append(account["nick"])
-        elif not rewards or any(not r.get("name") for r in rewards):
+        if not rewards or any(not r.get("name") for r in rewards):
             unknown += 1
+    lines.extend([
+        "", "💰 Денежные награды",
+        f"1.000.000 ₽ × {drops[2]}",
+        f"300.000 ₽ × {drops[1]}",
+        "", "🔫 Оружие",
+        f"Старина × {drops[11]}",
+        f"М-67 × {drops[12]}",
+        f"Лямбда-3 × {drops[13]}",
+    ])
     if winners:
-        lines.append(f"✅ М-67 выпало на {len(winners)} акк.")
-        lines.extend(winners[:10])
+        lines.extend(["", "✅ М-67 выпало у игроков", *winners[:10]])
         if len(winners) > 10:
             lines.append(f"Ещё {len(winners) - 10} — в rewards.json")
-    elif unknown == len(accounts):
-        lines.append("❔ Пока неизвестно, выпало ли М-67.")
-    elif unknown:
-        lines.append("М-67 не выпало в известных результатах.")
-    else:
-        lines.append("❌ М-67 не выпало.")
     if unknown:
-        lines.append(f"Без данных о призе — {unknown}.")
+        lines.append(f"⚠️ Неполные данные о призах у {unknown} из {len(accounts)} аккаунтов.")
     return "\n".join(lines)
 
 
