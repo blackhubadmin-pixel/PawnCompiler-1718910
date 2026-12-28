@@ -46,6 +46,18 @@ def plain(value):
     return COLORS.sub("", str(value or "")).strip()
 
 
+def open_quest_menu(api):
+    """Use the quest HUD button, distinct from the /stopq chat command."""
+    from samp.constants import RPC
+    from samp.packets import PacketBuilder, RPCBuilder
+
+    if not api.session.connected:
+        raise ConnectionError("Disconnected")
+    payload = bytes.fromhex("0e00000006")
+    packet = PacketBuilder.rpc(RPCBuilder.create(RPC.PICKED_UP_INTERACT, payload))
+    api.session._sender.send(packet, rpc_name="picked_up_interact")
+
+
 def dialog_text(dialog, key):
     return " ".join(plain(dialog.get(key)).casefold().split())
 
@@ -91,7 +103,7 @@ class PromoRun:
     def start(self, run_id):
         if self.active:
             return False
-        self.stopq_attempts = 0
+        self.quest_button_sent = False
         self.stopq_retry_at = 0
         self.unexpected_dialog = None
         self.events.clear()
@@ -160,7 +172,7 @@ class PromoRun:
             "run_id": self.snapshot["run_id"],
             "status": status,
             "step": self.step,
-            "stage": (f"Диалог /stopq · попытка {self.stopq_attempts}/3"
+            "stage": (("Кнопка задания · ожидание меню" if self.quest_button_sent else "Диалог /stopq")
                       if self.step == "quest_menu" else STEPS[self.step]),
             "rewards": rewards,
             "collected": self.collected,
@@ -209,7 +221,6 @@ class PromoRun:
             if self.cinematic_pending:
                 self._advance("cinematic")
             elif (training_active or now >= self.deadline) and now >= self.cinematic_closed_at + 1.5:
-                self.stopq_attempts = 1
                 self.stopq_retry_at = now + 3.5
                 self.dialog_stamp = (api.GetDialog() or {}).get("updated_at")
                 self._advance("quest_menu")
@@ -230,12 +241,12 @@ class PromoRun:
                 self._handle_ui(api, interface, data)
 
         if (self.step == "quest_menu" and self.quest_chat_at is None
-                and self.stopq_attempts < 3 and not self.cinematic_pending
+                and not self.quest_button_sent and not self.cinematic_pending
+                and self.unexpected_dialog is None
                 and max(self.stopq_retry_at, self.cinematic_closed_at + 1.5) <= now < self.deadline):
-            self.stopq_attempts += 1
-            self.stopq_retry_at = now + 3.5
-            self._publish("running")
-            api.sendchat("/stopq")
+            self.quest_button_sent = True
+            self._advance("quest_menu")
+            open_quest_menu(api)
 
         if self.step in TRAINING_STEPS and self.quest_chat_at is not None and not self.cinematic_pending:
             # Minsk's seasonal cinematic can start shortly after the quest-end message.
@@ -258,7 +269,7 @@ class PromoRun:
                 elif self.unexpected_dialog is not None:
                     self.fail(f"После /stopq не распознан диалог ID {self.unexpected_dialog}")
                 else:
-                    self.fail(f"После /stopq нет нового диалога. Попыток: {self.stopq_attempts}")
+                    self.fail("Нет диалога после /stopq и кнопки задания" if self.quest_button_sent else "Нет диалога после /stopq")
             elif self.step == "quest_exit":
                 self._finish(
                     "error", error="В чате не получено подтверждение завершения пролога",
