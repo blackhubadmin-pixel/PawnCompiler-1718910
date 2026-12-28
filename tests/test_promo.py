@@ -387,3 +387,23 @@ class PromoTest(unittest.TestCase):
             self.ui(73, cc=[{"id": 43, "cot": 1}])
         self.assertNotIn("/casedonate", self.api.actions)
         self.assertEqual(self.run.step, "case_selected")
+
+    @unittest.skipUnless(find_spec("samp"), "Requires PyRakBR")
+    def test_reward_to_case_wire_delivery_matches_capture(self):
+        from samp.sender import PacketSender
+        from samp.session import SampSession
+        self.activate_promo()
+        session = Mock(connected=True)
+        session._sender = PacketSender(session)
+        session.send_json = SampSession.send_json.__get__(session)
+        self.api.session = session
+        self.ui(74, o=1, pr=[{"id": 8322507, "el": 43, "td": 4, "st": 1}])
+        self.ui(74, id=8322507, s=2, t=4)
+        self.ui(74, id=8322507, s=1, t=4)
+        packets = session.protocol.send_with_header.call_args_list
+        self.assertEqual([call.args[1] for call in packets], [2, 2, 2])
+        self.assertEqual(packets[-1].args[0], bytes.fromhex("1b4a00070000007b2274223a337d"))
+        self.ui(74, c=1)
+        self.ui(73, o=1, t=1, cc=[{"id": 43, "cot": 1}])
+        self.assertEqual(self.run.step, "case_selected")
+        self.assertNotIn("/casedonate", self.api.actions)
