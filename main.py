@@ -19,6 +19,7 @@ from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 import rakbot
+from promo import CASE_ID as PROMO_CASE_ID, CASE_NAME as PROMO_CASE_NAME, CODE as PROMO_CODE
 from slava.routes import progress_text
 from story_log import format_story_log
 import stations
@@ -666,6 +667,82 @@ def queue_bot_control(entry, action, value):
     return True
 
 
+async def collect_promo_account(entry, run_id):
+    result = {"nick": entry["nick"], "rewards": [], "collected": False}
+    deadline = time.monotonic() + 60
+    queued = False
+    while time.monotonic() < deadline:
+        if queued:
+            snapshot = read_status(entry).get("promo")
+            if isinstance(snapshot, dict) and snapshot.get("run_id") == run_id:
+                result.update({key: value for key, value in snapshot.items() if key != "run_id"})
+                if result["status"] in ("ok", "error"):
+                    return result
+
+        if entry["process"].poll() is not None:
+            result.setdefault("step", "spawn")
+            result.setdefault("stage", "Первый спавн")
+            return {**result, "status": "error", "error": "Игровой клиент остановился"}
+
+        if not queued and read_state(entry) in ("authenticated", "submitted"):
+            try:
+                queued = queue_bot_control(entry, "promo", run_id)
+            except OSError:
+                return {**result, "status": "error", "step": "queue",
+                        "stage": "Очередь клиента", "error": "Не удалось записать запрос"}
+            if queued:
+                deadline = time.monotonic() + 250
+        await asyncio.sleep(0.75)
+
+    if queued:
+        result.setdefault("step", "queue")
+        result.setdefault("stage", "Очередь клиента")
+        error = "Клиент не завершил обработку промокода вовремя"
+    else:
+        result.update(step="spawn", stage="Первый спавн")
+        error = "Клиент не вошёл в игру или был занят"
+    return {**result, "status": "error", "error": error}
+
+
+async def send_promo_report(chat, entries, run_id):
+    accounts = await asyncio.gather(*(collect_promo_account(entry, run_id) for entry in entries))
+    report = {
+        "promo_code": PROMO_CODE,
+        "case_id": PROMO_CASE_ID,
+        "case_name": PROMO_CASE_NAME,
+        "accounts": accounts,
+    }
+    text = json.dumps(report, ensure_ascii=False, indent=2)
+    completed = sum(account["status"] == "ok" for account in accounts)
+    caption = f"Промокод {PROMO_CODE}. Награда получена на {completed} из {len(accounts)} аккаунтов."
+    with BytesIO(text.encode("utf-8")) as document:
+        await chat.send_document(document=document, filename="rewards.json", caption=caption)
+
+
+async def start_promo(update, context):
+    shared = context.bot_data
+    task = shared.get("promo_task")
+    if task is not None and not task.done():
+        await show_screen(update, "Промокод уже обрабатывается.", reply_markup=menu())
+        return
+    entries = [
+        dict(entry) for entry in bots(context).values()
+        if entry["process"].poll() is None
+    ]
+    if not entries:
+        await show_screen(update, "Сейчас нет запущенных RakBot.", reply_markup=menu())
+        return
+    context.user_data.clear()
+    run_id = secrets.token_hex(8)
+    shared["promo_task"] = context.application.create_task(
+        send_promo_report(update.effective_chat, entries, run_id), update=update,
+    )
+    await show_screen(
+        update, f"Промокод {PROMO_CODE} запущен для {len(entries)} аккаунтов. Отчёт придёт в rewards.json.",
+        reply_markup=menu(),
+    )
+
+
 def broadcast_manage(shared):
     targets = {"follow": shared.get("follow_target"), "repeat": shared.get("repeat_target")}
     pending = 0
@@ -1143,6 +1220,7 @@ def menu():
         [("👴 Квесты Дяди Славы", "mode:slava")],
         [("👤 Аккаунты", "section:accounts"), ("🧪 Тесты", "section:tests")],
         [("📊 Статус", "status"), ("⏹ Остановить всех", "stop")],
+        [("Промо-М67", "promo")],
         [("📈 Ресурсы хостинга", "resources"), ("⚙️ Настройки", "settings")],
     ])
 
@@ -3833,6 +3911,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await show_message_settings(update, context, action)
     elif action == "resources":
         await show_screen(update, "Ресурсы хостинга\n\n" + resource_summary(context.bot_data) + memory_summary(context.bot_data), reply_markup=menu())
+    elif action == "promo":
+        await start_promo(update, context)
     elif action == "manage":
         await show_manage(update, context)
     elif action in ("manage:follow", "manage:repeat"):
