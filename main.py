@@ -728,6 +728,34 @@ async def collect_promo_account(nick, run_id, shared, launch_task):
     return {**result, "status": "error", "error": error}
 
 
+def promo_caption(accounts):
+    completed = sum(a["status"] == "ok" for a in accounts)
+    lines = [f"Промокод {PROMO_CODE}. Награда получена на {completed} из {len(accounts)} аккаунтов."]
+    winners = []
+    unknown = 0
+    for account in accounts:
+        rewards = account.get("rewards") or []
+        # Case 43 lists M-6-7 as award 12. Its count field is not a drop total.
+        if any(r.get("award_id") == 12 for r in rewards):
+            winners.append(account["nick"])
+        elif not rewards or any(not r.get("name") for r in rewards):
+            unknown += 1
+    if winners:
+        lines.append(f"✅ М-67 выпало на {len(winners)} акк.")
+        lines.extend(winners[:10])
+        if len(winners) > 10:
+            lines.append(f"Ещё {len(winners) - 10} — в rewards.json")
+    elif unknown == len(accounts):
+        lines.append("❔ Пока неизвестно, выпало ли М-67.")
+    elif unknown:
+        lines.append("М-67 не выпало в известных результатах.")
+    else:
+        lines.append("❌ М-67 не выпало.")
+    if unknown:
+        lines.append(f"Без данных о призе — {unknown}.")
+    return "\n".join(lines)
+
+
 async def send_promo_report(chat, shared, launch_task, nicks, ip, port):
     run_id = secrets.token_hex(8)
     accounts = await asyncio.gather(*(
@@ -741,8 +769,7 @@ async def send_promo_report(chat, shared, launch_task, nicks, ip, port):
         "accounts": accounts,
     }
     text = json.dumps(report, ensure_ascii=False, indent=2)
-    completed = sum(account["status"] == "ok" for account in accounts)
-    caption = f"Промокод {PROMO_CODE}. Награда получена на {completed} из {len(accounts)} аккаунтов."
+    caption = promo_caption(accounts)
     with BytesIO(text.encode("utf-8")) as document:
         await chat.send_document(document=document, filename="rewards.json", caption=caption)
 
