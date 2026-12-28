@@ -17,6 +17,7 @@ AWARDS = {
 
 STEP_TIMEOUT = 15
 TRAINING_START_GRACE = 12
+POST_TRAINING_SCENE_WINDOW = 3.0
 TRAINING_STEPS = ("quest_menu", "quest_exit")
 QUEST_END_MESSAGE = "прохождение пролога прекращено"
 STEPS = {
@@ -26,6 +27,7 @@ STEPS = {
     "promo_menu": "Меню /promo",
     "promo_input": "Ввод NGRSK",
     "promo_confirm": "Подтверждение NGRSK",
+    "promo_popup": "Закрытие окна активации",
     "quest_menu": "Диалог /stopq",
     "quest_exit": "Ожидание сообщения в чате о завершении пролога",
     "reward_list": "Список /reward",
@@ -77,6 +79,10 @@ class PromoRun:
         self.quest_chat_at = None
         self.quest_spawn_acknowledged = False
         self.cinematic_pending = False
+        self.cinematic_closed_at = 0.0
+        self.promo_gift_open = False
+        self.promo_gift_closed = False
+        self.reward_ready_at = 0.0
 
     @property
     def active(self):
@@ -95,6 +101,9 @@ class PromoRun:
         self.quest_spawn_at = None
         self.quest_chat_at = None
         self.quest_spawn_acknowledged = False
+        self.promo_gift_open = False
+        self.promo_gift_closed = False
+        self.reward_ready_at = 0.0
         self.snapshot = {"run_id": run_id}
         self._advance("spawn")
         return True
@@ -103,11 +112,18 @@ class PromoRun:
         self.cinematic_pending = True
 
     def on_cinematic_skipped(self):
-        self.cinematic_pending = False
+        if self.cinematic_pending:
+            self.cinematic_closed_at = time.monotonic()
+            self.cinematic_pending = False
 
     def on_ui(self, interface, data):
         if interface == 76 and data.get("c") == 1:
             self.on_cinematic_skipped()
+        elif interface == 31 and self.step in ("promo_confirm", "promo_popup"):
+            if data.get("c") == 1:
+                self.promo_gift_open = False
+            elif data.get("o") == 1 and "спасибо за активацию" in plain(data.get("m")).casefold():
+                self.promo_gift_open = True
         elif self.active and interface in (73, 74, 127):
             self.events.append((self.step, interface, data))
         elif interface == 39:
@@ -206,13 +222,18 @@ class PromoRun:
                 self._handle_ui(api, interface, data)
 
         if self.step in TRAINING_STEPS and self.quest_chat_at is not None and not self.cinematic_pending:
-            settled = self.quest_spawn_acknowledged or time.monotonic() >= max(
-                self.quest_chat_at, self.quest_spawn_at or 0
-            ) + 1.0
-            if settled:
+            # Minsk's seasonal cinematic can start shortly after the quest-end message.
+            ready_at = max(
+                self.quest_chat_at + POST_TRAINING_SCENE_WINDOW,
+                0 if self.quest_spawn_acknowledged else (self.quest_spawn_at or 0) + 1.0,
+                self.cinematic_closed_at + 0.5,
+            )
+            if time.monotonic() >= ready_at:
                 self.dialog_stamp = (api.GetDialog() or {}).get("updated_at")
                 self._advance("promo_menu")
                 api.sendchat("/promo")
+        elif self.step == "promo_popup":
+            self._finish_promo_popup(api)
 
         if self.active and self.step != "quest_ready" and time.monotonic() >= self.deadline:
             if self.step == "quest_exit":
@@ -223,6 +244,20 @@ class PromoRun:
                 )
             else:
                 self.fail("Сервер не подтвердил действие за отведённое время")
+
+    def _finish_promo_popup(self, api):
+        if self.cinematic_pending:
+            return
+        now = time.monotonic()
+        if self.promo_gift_open and not self.promo_gift_closed:
+            if not api.send_json(31, {"c": 1}):
+                self.fail("Не удалось закрыть окно «Спасибо за активацию»")
+                return
+            self.promo_gift_closed = True
+            self.reward_ready_at = max(self.reward_ready_at, now + 0.35)
+        if now >= self.reward_ready_at:
+            self._advance("reward_list")
+            api.sendchat("/reward")
 
     def _handle_training_event(self, api, event, data):
         if event == "confirmed":
@@ -252,9 +287,8 @@ class PromoRun:
             if "успешно активировали промокод" not in info or CODE.casefold() not in info:
                 self.fail("Сервер не подтвердил активацию NGRSK")
                 return
-            self._reply(api, "reward_list", dialog, 0, "")
-            if self.active:
-                api.sendchat("/reward")
+            self.reward_ready_at = time.monotonic() + 0.65
+            self._reply(api, "promo_popup", dialog, 0, "")
         elif self.step in TRAINING_STEPS and is_tutorial_confirmation(dialog):
             self._reply(api, "quest_exit", dialog, 0, "")
         elif self.step == "quest_menu" and title == "управление заданием" and style in (2, 4, 5):
