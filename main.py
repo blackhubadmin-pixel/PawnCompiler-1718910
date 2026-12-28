@@ -19,7 +19,7 @@ from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 import rakbot
-from promo import CASE_ID as PROMO_CASE_ID, CASE_NAME as PROMO_CASE_NAME, CODE as PROMO_CODE
+from promo import CODE as PROMO_CODE
 from slava.routes import progress_text
 from story_log import format_story_log
 import stations
@@ -759,17 +759,30 @@ def promo_caption(accounts):
 
 
 async def send_promo_report(chat, shared, launch_task, nicks, ip, port):
+    if chat.type != "private":
+        return
     run_id = secrets.token_hex(8)
     accounts = await asyncio.gather(*(
         collect_promo_account(nick, run_id, shared, launch_task) for nick in nicks
     ))
-    report = {
-        "server": f"{ip}:{port}",
-        "promo_code": PROMO_CODE,
-        "case_id": PROMO_CASE_ID,
-        "case_name": PROMO_CASE_NAME,
-        "accounts": accounts,
+    server = f"{ip}:{port}"
+    passwords = {
+        entry["nick"]: entry.get("password")
+        for entry in shared["bots"].values()
+        if entry.get("promo_batch") and entry.get("endpoint") == server
     }
+    report = [
+        {
+            "nick": account["nick"],
+            "server": server,
+            "password": passwords.get(account["nick"]),
+            "rewards": [
+                reward.get("name") or f"ID {reward['award_id']}"
+                for reward in account["rewards"]
+            ],
+        }
+        for account in accounts
+    ]
     text = json.dumps(report, ensure_ascii=False, indent=2)
     caption = promo_caption(accounts)
     with BytesIO(text.encode("utf-8")) as document:
