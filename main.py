@@ -37,8 +37,53 @@ from pathlib import Path
 EXAMPLE_SERVER = ("80.66.82.51", 5125)
 
 
+def admin_ids(owner_id):
+    values = load_settings().get(f"admins_{owner_id}", [])
+    if not isinstance(values, list):
+        return set()
+    return {uid for uid in values if type(uid) is int and 0 < uid < 2**52 and uid != owner_id}
+
+
 def allowed(update):
-    return update.effective_user.id == int(os.environ["BOT_OWNER_ID"])
+    owner_id = int(os.environ["BOT_OWNER_ID"])
+    user = update.effective_user
+    return user is not None and (user.id == owner_id or user.id in admin_ids(owner_id))
+
+
+async def setadmin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    owner_id = int(os.environ["BOT_OWNER_ID"])
+    if (not update.effective_chat or update.effective_chat.type != "private"
+            or not update.effective_user or update.effective_user.id != owner_id):
+        return
+    reply = update.effective_message.reply_text
+    args = context.args or []
+    admins = admin_ids(owner_id)
+    if not args:
+        ids = ", ".join(map(str, sorted(admins))) or "нет"
+        for offset in range(0, len(ids), 3500):
+            await reply("Администраторы — " + ids[offset:offset + 3500]
+                        + "\n/setadmin ID — выдать доступ\n/setadmin ID off — отозвать доступ")
+        return
+    if (len(args) > 2 or (len(args) == 2 and args[1].lower() != "off")
+            or not re.fullmatch(r"[1-9][0-9]{0,15}", args[0]) or int(args[0]) >= 2**52):
+        await reply("Укажите числовой Telegram ID. Пример — /setadmin 123456789 или /setadmin 123456789 off")
+        return
+    uid = int(args[0])
+    if uid == owner_id:
+        await reply("Права владельца задаются через BOT_OWNER_ID.")
+        return
+    revoke = len(args) == 2
+    if revoke:
+        admins.discard(uid)
+    else:
+        admins.add(uid)
+    try:
+        save_settings(**{f"admins_{owner_id}": sorted(admins)})
+    except OSError:
+        await reply("Не удалось сохранить права. Проверьте доступ к файлу настроек.")
+        return
+    await reply(f"Доступ для {uid} отозван." if revoke else
+                f"Доступ для {uid} выдан. Администратор может открыть /start и управлять общими ботами.")
 
 
 def max_bots(default=1):
@@ -4146,6 +4191,7 @@ def main() -> None:
         .post_stop(shutdown)
         .build()
     )
+    app.add_handler(CommandHandler("setadmin", setadmin_command, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("start", start, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("status", status_command, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("stop", stop_command, filters=filters.ChatType.PRIVATE))
