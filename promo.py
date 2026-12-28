@@ -103,6 +103,9 @@ class PromoRun:
     def start(self, run_id):
         if self.active:
             return False
+        self.promo_attempts = 0
+        self.promo_rpc_seen = False
+        self.promo_dialog = None
         self.quest_button_sent = False
         self.stopq_retry_at = 0
         self.unexpected_dialog = None
@@ -248,6 +251,11 @@ class PromoRun:
             self._advance("quest_menu")
             open_quest_menu(api)
 
+        if (self.step == "promo_menu" and self.promo_dialog is None
+                and self.promo_attempts < 3 and not self.cinematic_pending
+                and max(self.promo_retry_at, self.cinematic_closed_at + 1.5) <= now < self.deadline):
+            self._request_promo(api)
+
         if self.step in TRAINING_STEPS and self.quest_chat_at is not None and not self.cinematic_pending:
             # Minsk's seasonal cinematic can start shortly after the quest-end message.
             ready_at = max(
@@ -258,7 +266,7 @@ class PromoRun:
             if time.monotonic() >= ready_at:
                 self.dialog_stamp = (api.GetDialog() or {}).get("updated_at")
                 self._advance("promo_menu")
-                api.sendchat("/promo")
+                self._request_promo(api)
         elif self.step == "promo_popup":
             self._finish_promo_popup(api)
 
@@ -270,6 +278,13 @@ class PromoRun:
                     self.fail(f"После /stopq не распознан диалог ID {self.unexpected_dialog}")
                 else:
                     self.fail("Нет диалога после /stopq и кнопки задания" if self.quest_button_sent else "Нет диалога после /stopq")
+            elif self.step == "promo_menu":
+                if self.promo_dialog:
+                    self.fail(f"После /promo получен другой диалог ({self.promo_dialog})")
+                elif self.promo_rpc_seen:
+                    self.fail(f"Исходящая /promo зафиксирована, диалог не получен. Попыток: {self.promo_attempts}")
+                else:
+                    self.fail("Движок не зафиксировал исходящую команду /promo")
             elif self.step == "quest_exit":
                 self._finish(
                     "error", error="В чате не получено подтверждение завершения пролога",
@@ -278,6 +293,12 @@ class PromoRun:
                 )
             else:
                 self.fail("Сервер не подтвердил действие за отведённое время")
+
+    def _request_promo(self, api):
+        self.promo_attempts += 1
+        self.promo_retry_at = time.monotonic() + 4
+        self._publish("running", stage=f"Меню /promo · попытка {self.promo_attempts}/3")
+        api.sendchat("/promo")
 
     def _finish_promo_popup(self, api):
         if self.cinematic_pending:
@@ -311,11 +332,14 @@ class PromoRun:
         title = dialog_text(dialog, "dialog_title")
         info = dialog_text(dialog, "dialog_info")
         style = dialog.get("dialog_style")
-        if self.step == "promo_menu" and title == "промокод" and style in (2, 4, 5):
+        if self.step == "promo_menu":
+            self.promo_dialog = f"ID {dialog.get('dialog_id')}, стиль {style}"
+        if self.step == "promo_menu" and style in (2, 4, 5):
             row = self._find_row(dialog, "активировать промокод")
             if row:
                 self._reply(api, "promo_input", dialog, *row)
-        elif self.step == "promo_input" and title == "промокод" and style == 1 and "введите промокод" in info:
+        elif (self.step in ("promo_menu", "promo_input") and style == 1
+              and "промокод" in title and re.search(r"введите (?:ваш |свой )?промокод", info)):
             self._reply(api, "promo_confirm", dialog, 0, CODE)
         elif self.step == "promo_confirm" and "активация промокода" in title and style == 0:
             if "успешно активировали промокод" not in info or CODE.casefold() not in info:
@@ -339,7 +363,7 @@ class PromoRun:
             rows = rows[1:]
         for index, row in enumerate(rows):
             label = plain(row.split("\t", 1)[0])
-            if fragment in label.casefold():
+            if fragment in " ".join(label.casefold().split()):
                 return index, label
         return None
 
