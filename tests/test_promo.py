@@ -100,7 +100,34 @@ class PromoTest(unittest.TestCase):
         self.api.send_json(76, {"t": 1})
         self.run.on_cinematic_skipped()
         self.tick(training=True)
+        self.assertEqual(self.api.actions, [(76, {"t": 1})])
+        with patch("promo.time.monotonic", return_value=self.run.cinematic_closed_at + 1.5):
+            self.tick(training=True)
         self.assertEqual(self.api.actions, [(76, {"t": 1}), "/stopq"])
+
+    def test_lost_first_command_and_two_dialogs(self):
+        self.tick(training=True)
+        with patch("promo.time.monotonic", return_value=self.run.stopq_retry_at):
+            self.tick()
+        self.assertEqual(self.api.actions, ["/stopq"] * 2)
+        self.api.show(2, "Обучение", "Продолжить\nПрекратить обучение")
+        self.tick()
+        self.assertEqual(self.api.actions[-1], ("dialog", 1, 1, "Прекратить обучение"))
+        self.api.show(0, "BLACK RUSSIA | Прекратить обучение?", "", "Да", "Нет")
+        self.tick()
+        self.assertEqual(self.api.actions[-1], ("dialog", 1, 0, ""))
+        with patch("promo.time.monotonic", return_value=self.run.stopq_retry_at + 1):
+            self.tick()
+        self.assertEqual(len(self.api.actions), 4)
+
+    def test_limit_and_unrelated_dialog(self):
+        self.tick(training=True)
+        self.api.show(0, "Удалить?", "", "Да", "Нет")
+        for offset in (4, 8, 12, 16):
+            with patch("promo.time.monotonic", return_value=self.run.deadline - 15 + offset):
+                self.tick()
+        self.assertEqual(self.api.actions, ["/stopq"] * 3)
+        self.assertIn("ID 0", self.run.snapshot["error"])
 
     def test_sends_stopq_even_if_the_initial_quest_signal_is_missing(self):
         self.tick()
