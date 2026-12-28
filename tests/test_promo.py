@@ -49,11 +49,20 @@ class PromoTest(unittest.TestCase):
         self.run.on_ui(interface, data)
         self.tick()
 
-    def activate_promo(self, training=False):
-        self.tick(spawned=False)
-        self.assertEqual(self.api.actions, [])
+    def complete_training(self):
+        self.tick(training=True)
+        self.assertEqual(self.api.actions[-1], "/stopq")
+        self.api.show(0, "Прекратить обучение?", "После выхода вас перенесёт на вокзал.", "Да", "Нет")
         self.tick()
-        self.assertEqual(self.api.actions, ["/promo"])
+        self.assertEqual(self.api.actions[-1], ("dialog", 1, 0, ""))
+        self.run.on_server_chat("{FFFF00}| {ffffff}Прохождение пролога прекращено.")
+        self.run.on_training_spawn_grant(2)
+        self.tick()
+        self.ui(39, t=4)
+        self.assertEqual(self.api.actions[-1], "/promo")
+
+    def activate_promo(self):
+        self.complete_training()
         self.api.show(4, "{FF0000}Промокод", "#1 {FFFFFF}Активировать промокод\tнажмите")
         self.tick()
         self.api.show(1, "Промокод", "Введите промокод для того чтобы получить приз:")
@@ -61,8 +70,8 @@ class PromoTest(unittest.TestCase):
         self.assertEqual(self.api.actions[-1], ("dialog", 1, 0, CODE))
         self.api.show(0, "BLACK RUSSIA | Активация промокода",
                       "Вы успешно активировали промокод {FFFF00}#NGRSK.")
-        self.tick(training=training)
-        self.assertEqual(self.api.actions[-2:], [("dialog", 1, 0, ""), "/stopq" if training else "/reward"])
+        self.tick()
+        self.assertEqual(self.api.actions[-2:], [("dialog", 1, 0, ""), "/reward"])
 
     def claim_case(self):
         self.activate_promo()
@@ -76,14 +85,23 @@ class PromoTest(unittest.TestCase):
         self.ui(74, id=712, s=1, t=4)
         self.assertEqual(self.api.actions[-1], (74, {"t": 3}))
 
-    def test_ignores_a_stale_dialog_and_uses_the_captured_promo_row(self):
-        self.api.show(4, "{FF0000}Промокод", "#1 Активировать промокод")
+    def test_skips_the_cinematic_before_sending_stopq(self):
+        self.run.on_cinematic_started()
+        self.tick(spawned=False, training=True)
+        self.tick(training=True)
+        self.assertEqual(self.api.actions, [])
+        self.assertEqual(self.run.step, "cinematic")
+        self.api.send_json(76, {"t": 1})
+        self.run.on_cinematic_skipped()
+        self.tick(training=True)
+        self.assertEqual(self.api.actions, [(76, {"t": 1}), "/stopq"])
+
+    def test_sends_stopq_even_if_the_initial_quest_signal_is_missing(self):
         self.tick()
-        self.tick()
-        self.assertEqual(self.api.actions, ["/promo"])
-        self.api.show(4, "{FF0000}Промокод", "#1 {FFFFFF}Активировать промокод\tнажмите")
-        self.tick()
-        self.assertEqual(self.api.actions[-1], ("dialog", 1, 0, "#1 Активировать промокод"))
+        self.assertEqual(self.run.step, "quest_ready")
+        with patch("promo.time.monotonic", return_value=self.run.deadline + 1):
+            self.tick()
+        self.assertEqual(self.api.actions, ["/stopq"])
 
     def test_opens_and_collects_the_captured_promo_case(self):
         self.claim_case()
@@ -109,7 +127,7 @@ class PromoTest(unittest.TestCase):
         self.assertEqual(self.api.actions[-1], (74, {"t": 3}))
 
     def test_waits_for_a_promo_confirmation_before_opening_rewards(self):
-        self.tick()
+        self.complete_training()
         self.api.show(4, "Промокод", "#1 Активировать промокод")
         self.tick()
         self.api.show(1, "Промокод", "Введите промокод для того чтобы получить приз:")
@@ -127,45 +145,40 @@ class PromoTest(unittest.TestCase):
         self.assertEqual(self.run.snapshot["status"], "error")
         self.assertEqual(self.api.actions[-1], "/reward")
 
-    def test_confirms_yes_and_waits_for_the_post_training_spawn(self):
-        self.activate_promo(training=True)
-        self.api.show(0, "Прекратить обучение?", "После выхода вас перенесёт на вокзал.")
-        self.api.dialog.update(dialog_button1="Да", dialog_button2="Нет")
+    def test_waits_for_exact_chat_confirmation_even_after_spawn_and_100_hp(self):
+        self.tick(training=True)
+        self.api.show(0, "Прекратить обучение?", "", "Да", "Нет")
         self.tick()
-        self.assertEqual(self.api.actions[-1], ("dialog", 1, 0, ""))
         self.run.on_ui(39, {"c": 1})
         self.run.on_training_health(100)
         self.run.on_training_spawn_grant(2)
         self.run.on_training_spawn_grant(2)
+        self.run.on_server_chat("Чужое задание завершено.")
         self.tick()
         self.assertEqual(self.api.actions.count("spawn"), 1)
-        self.assertNotIn("/reward", self.api.actions)
         self.ui(39, t=4)
-        self.assertEqual(self.api.actions[-1], "/reward")
+        self.assertNotIn("/promo", self.api.actions)
+        self.run.on_server_chat("{FFFF00}| {ffffff}Прохождение пролога прекращено.")
+        self.tick()
+        self.assertEqual(self.api.actions[-1], "/promo")
 
     def test_selects_the_captured_quest_row_then_confirms_yes(self):
-        self.activate_promo(training=True)
+        self.tick(training=True)
         self.api.show(2, "Управление заданием",
                       "1. Перезапустить задание с конт. точки\n2. {E0584B}Прекратить прохождение")
         self.tick()
         self.assertEqual(self.api.actions[-1], ("dialog", 1, 1, "2. Прекратить прохождение"))
-        self.api.show(0, "Прекратить обучение", "")
-        self.api.dialog.update(dialog_button1="Да", dialog_button2="Нет")
+        self.api.show(0, "Прекратить обучение", "", "Да", "Нет")
         self.tick()
         self.assertEqual(self.api.actions[-1], ("dialog", 1, 0, ""))
-        self.assertNotIn("/reward", self.api.actions)
+        self.assertNotIn("/promo", self.api.actions)
 
-    def test_100_hp_by_itself_does_not_finish_the_skip(self):
-        self.activate_promo(training=True)
-        self.api.show(0, "Прекратить обучение?", "")
-        self.api.dialog.update(dialog_button1="Да", dialog_button2="Нет")
+    def test_missing_quest_end_message_blocks_promo(self):
+        self.tick(training=True)
+        self.api.show(0, "Прекратить обучение?", "", "Да", "Нет")
         self.tick()
-        self.run.on_training_health(100)
-        self.tick()
-        self.assertIsNone(self.run.quest_ready_at)
-        self.run.on_ui(39, {"c": 1})
-        self.tick()
-        self.assertNotIn("/reward", self.api.actions)
-        with patch("promo.time.monotonic", return_value=self.run.quest_ready_at + 1):
+        with patch("promo.time.monotonic", return_value=self.run.deadline + 1):
             self.tick()
-        self.assertEqual(self.api.actions[-1], "/reward")
+        self.assertNotIn("/promo", self.api.actions)
+        self.assertEqual(self.run.snapshot["status"], "error")
+        self.assertIn("В чате", self.run.snapshot["error"])

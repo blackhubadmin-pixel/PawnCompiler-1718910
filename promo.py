@@ -16,13 +16,18 @@ AWARDS = {
 }
 
 STEP_TIMEOUT = 15
+TRAINING_START_GRACE = 12
+TRAINING_STEPS = ("quest_menu", "quest_exit")
+QUEST_END_MESSAGE = "прохождение пролога прекращено"
 STEPS = {
     "spawn": "Первый спавн",
+    "cinematic": "Пропуск катсцены",
+    "quest_ready": "Ожидание начального задания",
     "promo_menu": "Меню /promo",
     "promo_input": "Ввод NGRSK",
     "promo_confirm": "Подтверждение NGRSK",
     "quest_menu": "Диалог /stopq",
-    "quest_exit": "Выход из начального обучения",
+    "quest_exit": "Ожидание сообщения в чате о завершении пролога",
     "reward_list": "Список /reward",
     "reward_preview": "Выбор кейса в /reward",
     "reward_claim": "Забор кейса",
@@ -68,8 +73,10 @@ class PromoRun:
         self.collected = False
         self.quest_closed = False
         self.quest_health_restored = False
-        self.quest_spawn_sent = False
-        self.quest_ready_at = None
+        self.quest_spawn_at = None
+        self.quest_chat_at = None
+        self.quest_spawn_acknowledged = False
+        self.cinematic_pending = False
 
     @property
     def active(self):
@@ -85,25 +92,41 @@ class PromoRun:
         self.collected = False
         self.quest_closed = False
         self.quest_health_restored = False
-        self.quest_spawn_sent = False
-        self.quest_ready_at = None
+        self.quest_spawn_at = None
+        self.quest_chat_at = None
+        self.quest_spawn_acknowledged = False
         self.snapshot = {"run_id": run_id}
         self._advance("spawn")
         return True
 
+    def on_cinematic_started(self):
+        self.cinematic_pending = True
+
+    def on_cinematic_skipped(self):
+        self.cinematic_pending = False
+
     def on_ui(self, interface, data):
-        if self.active and interface in (73, 74, 127):
+        if interface == 76 and data.get("c") == 1:
+            self.on_cinematic_skipped()
+        elif self.active and interface in (73, 74, 127):
             self.events.append((self.step, interface, data))
-        elif interface == 39 and self.step == "quest_exit":
-            self.events.append(("quest_exit", "quest", data))
+        elif interface == 39:
+            self._training_event("quest", data)
 
     def on_training_health(self, health):
-        if self.step == "quest_exit":
-            self.events.append(("quest_exit", "health", health))
+        self._training_event("health", health)
 
     def on_training_spawn_grant(self, status):
-        if self.step == "quest_exit" and status in (1, 2):
-            self.events.append(("quest_exit", "spawn", status))
+        if status in (1, 2):
+            self._training_event("spawn", status)
+
+    def on_server_chat(self, message):
+        if self.step in TRAINING_STEPS and plain(message).strip(" |.!").casefold() == QUEST_END_MESSAGE:
+            self._training_event("confirmed", None)
+
+    def _training_event(self, event, data):
+        if self.step in TRAINING_STEPS:
+            self.events.append(("training", event, data))
 
     def fail(self, reason):
         if self.active:
@@ -126,7 +149,10 @@ class PromoRun:
 
     def _advance(self, step):
         self.step = step
-        self.deadline = time.monotonic() + (30 if step in ("spawn", "quest_exit") else STEP_TIMEOUT)
+        wait = {
+            "spawn": 30, "cinematic": 20, "quest_ready": TRAINING_START_GRACE, "quest_exit": 30,
+        }.get(step, STEP_TIMEOUT)
+        self.deadline = time.monotonic() + wait
         self._publish("running")
 
     def _finish(self, status, **fields):
@@ -153,64 +179,66 @@ class PromoRun:
             self.fail(f"Ошибка движка ({type(exc).__name__})")
 
     def _tick(self, api, spawned, training_active):
-        if time.monotonic() >= self.deadline:
-            if self.step == "quest_exit":
-                self._finish(
-                    "error", error="Сервер не подтвердил выход из обучения",
-                    quest_closed=self.quest_closed, health_restored=self.quest_health_restored,
-                    spawn_sent=self.quest_spawn_sent,
-                )
-            else:
-                self.fail("Сервер не подтвердил действие за отведённое время")
-            return
-
+        now = time.monotonic()
         if self.step == "spawn" and spawned:
-            self.dialog_stamp = (api.GetDialog() or {}).get("updated_at")
-            self._advance("promo_menu")
-            api.sendchat("/promo")
-        elif self.step in ("promo_menu", "promo_input", "promo_confirm", "quest_menu", "quest_exit"):
+            self._advance("cinematic" if self.cinematic_pending else "quest_ready")
+        elif self.step == "cinematic" and not self.cinematic_pending:
+            self._advance("quest_ready")
+
+        if self.step == "quest_ready":
+            if self.cinematic_pending:
+                self._advance("cinematic")
+            elif training_active or now >= self.deadline:
+                self.dialog_stamp = (api.GetDialog() or {}).get("updated_at")
+                self._advance("quest_menu")
+                api.sendchat("/stopq")
+        elif self.step in (*TRAINING_STEPS, "promo_menu", "promo_input", "promo_confirm"):
             dialog = api.GetDialog() or {}
             if (dialog.get("dialog_id") not in (None, -1, 65535)
                     and dialog.get("updated_at") != self.dialog_stamp):
-                self._handle_dialog(api, dialog, training_active)
+                self._handle_dialog(api, dialog)
 
         while self.active and self.events:
             step, interface, data = self.events.popleft()
-            if step != self.step:
-                continue
-            if step == "quest_exit":
+            if step == "training" and self.step in TRAINING_STEPS:
                 self._handle_training_event(api, interface, data)
-            else:
+            elif step == self.step:
                 self._handle_ui(api, interface, data)
-        if self.step == "quest_exit" and self.quest_ready_at is not None:
-            if time.monotonic() >= self.quest_ready_at:
-                self._open_rewards(api)
 
-    def _open_rewards(self, api):
-        self._advance("reward_list")
-        api.sendchat("/reward")
+        if self.step in TRAINING_STEPS and self.quest_chat_at is not None and not self.cinematic_pending:
+            settled = self.quest_spawn_acknowledged or time.monotonic() >= max(
+                self.quest_chat_at, self.quest_spawn_at or 0
+            ) + 1.0
+            if settled:
+                self.dialog_stamp = (api.GetDialog() or {}).get("updated_at")
+                self._advance("promo_menu")
+                api.sendchat("/promo")
+
+        if self.active and self.step != "quest_ready" and time.monotonic() >= self.deadline:
+            if self.step == "quest_exit":
+                self._finish(
+                    "error", error="В чате не получено подтверждение завершения пролога",
+                    quest_closed=self.quest_closed, health_restored=self.quest_health_restored,
+                    spawn_sent=self.quest_spawn_at is not None,
+                )
+            else:
+                self.fail("Сервер не подтвердил действие за отведённое время")
 
     def _handle_training_event(self, api, event, data):
-        if event == "spawn" and not self.quest_spawn_sent:
-            self.quest_spawn_sent = True
+        if event == "confirmed":
+            self.quest_chat_at = time.monotonic()
+        elif event == "spawn" and self.quest_spawn_at is None:
+            self.quest_spawn_at = time.monotonic()
             api.session.send_rpc_spawn()
         elif event == "health":
             self.quest_health_restored = data == 100
         elif event == "quest":
             if data.get("c") == 1:
                 self.quest_closed = True
-            elif data.get("t") == 4 and self.quest_spawn_sent:
-                self._open_rewards(api)
-                return
+            elif data.get("t") == 4 and self.quest_spawn_at is not None:
+                self.quest_spawn_acknowledged = True
 
-        if self.quest_closed and self.quest_health_restored:
-            if self.quest_ready_at is None or event == "spawn":
-                # In the capture, closure and HP recovery arrived just before the spawn grant.
-                self.quest_ready_at = time.monotonic() + 1.0
-        else:
-            self.quest_ready_at = None
-
-    def _handle_dialog(self, api, dialog, training_active):
+    def _handle_dialog(self, api, dialog):
         title = dialog_text(dialog, "dialog_title")
         info = dialog_text(dialog, "dialog_info")
         style = dialog.get("dialog_style")
@@ -224,10 +252,10 @@ class PromoRun:
             if "успешно активировали промокод" not in info or CODE.casefold() not in info:
                 self.fail("Сервер не подтвердил активацию NGRSK")
                 return
-            self._reply(api, "quest_menu" if training_active else "reward_list", dialog, 0, "")
+            self._reply(api, "reward_list", dialog, 0, "")
             if self.active:
-                api.sendchat("/stopq" if training_active else "/reward")
-        elif self.step in ("quest_menu", "quest_exit") and is_tutorial_confirmation(dialog):
+                api.sendchat("/reward")
+        elif self.step in TRAINING_STEPS and is_tutorial_confirmation(dialog):
             self._reply(api, "quest_exit", dialog, 0, "")
         elif self.step == "quest_menu" and title == "управление заданием" and style in (2, 4, 5):
             row = self._find_row(dialog, "прекратить прохождение") or self._find_row(dialog, "прекратить обучение")

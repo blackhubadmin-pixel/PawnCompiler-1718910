@@ -1376,8 +1376,8 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
     HeadlessBot = ensure_engine_runtime(ENGINE)
     from logic.json_ui import JsonUIConfig
     from logic.registration import RegistrationConfig
-    from samp.constants import RPC
-    from samp.interfaces import InterfaceID
+    from samp.constants import PacketID, RPC
+    from samp.interfaces import InterfaceID, parse_json_payload
     from samp.parsers import RPC_PARSERS
     from samp.sync import PlayerSyncScheduler
 
@@ -1613,6 +1613,7 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
 
     @emitter.on("onShowChat", sync=True)
     def on_chat(api, message):
+        promo.on_server_chat(message)
         _check_auth_password_rejection(api, message)
         settled_idle = bool(world_seen and not tutorial and not cbt2_auto.is_active())
         with lock:
@@ -1852,6 +1853,14 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
         def on_story_reward_list(api, rewards):
             with lock:
                 record_test_event("story_reward_list", count=len(rewards))
+
+    @emitter.on("onSendPacket", key=PacketID.USER_INTERFACE_SYNC, sync=True)
+    def on_promo_cinematic_skip(api, packet_id, payload):
+        if not promo.cinematic_pending or int.from_bytes(payload[:2], "little") != InterfaceID.CINEMATIC:
+            return
+        parsed = parse_json_payload(payload)
+        if parsed and parsed["json"].get("t") == 1:
+            promo.on_cinematic_skipped()
 
     @emitter.on("onSendRPC", sync=True)
     def on_test_send_rpc(api, rpc_id, payload):
@@ -2161,6 +2170,7 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
     @emitter.on("onCinematic", sync=True)
     def on_cinematic(api, name):
         nonlocal tutorial_seen
+        promo.on_cinematic_started()
         with lock:
             if str(name).casefold().startswith("cin_ftue"):
                 tutorial_seen = True
@@ -2212,6 +2222,7 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
 
             recent_text.clear()
             unknown_ui.clear()
+            promo.on_cinematic_skipped()
             note("Соединение закрыто")
 
     bot = None
