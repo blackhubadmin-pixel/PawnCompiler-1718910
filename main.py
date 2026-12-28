@@ -667,37 +667,58 @@ def queue_bot_control(entry, action, value):
     return True
 
 
-async def collect_promo_account(entry, run_id, shared):
-    result = {"nick": entry["nick"], "rewards": [], "collected": False}
-    if entry.get("process") is None:
-        reason = "Запуск остановлен" if shared["stop_launch"] else "Аккаунт не запустился"
-        return {**result, "status": "error", "step": "launch", "stage": "Запуск", "error": reason}
-    deadline = time.monotonic() + 60
-    queued = False
-    while time.monotonic() < deadline:
-        if queued:
+async def collect_promo_account(nick, run_id, shared, launch_task):
+    result = {"nick": nick, "rewards": [], "collected": False}
+    entry = None
+    deadline = None
+    queued_at = None
+    while deadline is None or time.monotonic() < deadline:
+        if entry is not None:
             snapshot = read_status(entry).get("promo")
             if isinstance(snapshot, dict) and snapshot.get("run_id") == run_id:
                 result.update({key: value for key, value in snapshot.items() if key != "run_id"})
                 if result["status"] in ("ok", "error"):
                     return result
 
-        if shared["stop_launch"] or entry["process"].poll() is not None:
-            result.setdefault("step", "spawn")
-            result.setdefault("stage", "Первый спавн")
-            return {**result, "status": "error", "error": "Игровой клиент остановился"}
-
-        if not queued and read_state(entry) in ("authenticated", "submitted"):
-            try:
-                queued = queue_bot_control(entry, "promo", run_id)
-            except OSError:
+            if shared["stop_launch"] or entry["process"].poll() is not None:
+                result.setdefault("step", "spawn")
+                result.setdefault("stage", "Первый спавн")
+                return {**result, "status": "error", "error": "Игровой клиент остановился"}
+            if queued_at is not None and "status" not in result and time.monotonic() - queued_at >= 20:
+                error = "Игровой клиент не подтвердил запуск промо-сценария"
+                entry["promo_error"] = error
                 return {**result, "status": "error", "step": "queue",
-                        "stage": "Очередь клиента", "error": "Не удалось записать запрос"}
-            if queued:
-                deadline = time.monotonic() + 250
+                        "stage": "Очередь клиента", "error": error}
+        else:
+            # Account slots can be replaced by connection retries. Pin the worker
+            # only once it has accepted the promo job, so actions aren't replayed.
+            candidate = next(
+                (item for item in reversed(list(shared["bots"].values())) if item["nick"] == nick),
+                None,
+            )
+            if shared["stop_launch"]:
+                return {**result, "status": "error", "step": "launch",
+                        "stage": "Запуск", "error": "Запуск остановлен"}
+            if candidate is not None and candidate["process"].poll() is None:
+                if read_state(candidate) in ("authenticated", "submitted"):
+                    try:
+                        queued = queue_bot_control(candidate, "promo", run_id)
+                    except OSError:
+                        return {**result, "status": "error", "step": "queue",
+                                "stage": "Очередь клиента", "error": "Не удалось записать запрос"}
+                    if queued:
+                        candidate["promo_queued"] = True
+                        entry = candidate
+                        queued_at = time.monotonic()
+                        deadline = queued_at + 250
+                if deadline is None and (shared["batch_queue_settled"] or launch_task.done()):
+                    deadline = time.monotonic() + 60
+            elif shared["batch_queue_settled"] or launch_task.done():
+                return {**result, "status": "error", "step": "launch",
+                        "stage": "Запуск", "error": "Аккаунт не запустился"}
         await asyncio.sleep(0.75)
 
-    if queued:
+    if entry is not None:
         result.setdefault("step", "queue")
         result.setdefault("stage", "Очередь клиента")
         error = "Клиент не завершил обработку промокода вовремя"
@@ -708,12 +729,9 @@ async def collect_promo_account(entry, run_id, shared):
 
 
 async def send_promo_report(chat, shared, launch_task, nicks, ip, port):
-    while not shared["batch_queue_settled"] and not launch_task.done():
-        await asyncio.sleep(0.75)
-    launched = {entry["nick"]: dict(entry) for entry in shared["bots"].values()}
     run_id = secrets.token_hex(8)
     accounts = await asyncio.gather(*(
-        collect_promo_account(launched.get(nick, {"nick": nick}), run_id, shared) for nick in nicks
+        collect_promo_account(nick, run_id, shared, launch_task) for nick in nicks
     ))
     report = {
         "server": f"{ip}:{port}",
@@ -2825,6 +2843,8 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, 
                         "requeued": prev_requeued,
                         "transient_retries": transient_retries,
                     }
+                    if promo_batch:
+                        entry["promo_batch"] = True
                     entries[my_num] = entry
                     loop = asyncio.get_running_loop()
                     deadline = loop.time() + 65.0
@@ -3111,6 +3131,8 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, 
                              "proxy_slot": slot["address"], "proxy_label": slot["label"],
                              "mode": launch_mode, "password": password, "tutorial_enabled": tutorial,
                              "launch_pending": True}
+                    if promo_batch:
+                        entry["promo_batch"] = True
                     entries[number] = entry
                     deadline = asyncio.get_running_loop().time() + 60
                     terminal_state = None
@@ -3358,7 +3380,27 @@ def format_status(number, entry):
     if entry.get("launch_timeout"):
         lines.append("Превышено время ожидания входа (60 сек.)")
 
-    lines.extend(["", tutorial_summary(details, entry.get("tutorial_enabled"))])
+    promo = details.get("promo")
+    if entry.get("promo_batch") or isinstance(promo, dict):
+        lines.extend(["", f"🎁 Промо-М67 · {PROMO_CODE}"])
+        if isinstance(promo, dict):
+            lines.append(str(promo.get("stage") or "Обработка промокода"))
+            if promo.get("status") == "ok":
+                names = [str(item.get("name") or f"Приз #{item.get('award_id')}")
+                         for item in promo.get("rewards", []) if isinstance(item, dict)]
+                lines.append("Получено: " + (", ".join(names) or "награда кейса"))
+            elif promo.get("status") == "error":
+                lines.append("Ошибка: " + str(promo.get("error") or "действие не завершено")[:300])
+        elif not alive:
+            lines.append("Игровой клиент остановился до запуска промокода")
+        elif entry.get("promo_error"):
+            lines.append("Ошибка: " + entry["promo_error"])
+        elif entry.get("promo_queued"):
+            lines.append("Запрос передан игровому клиенту")
+        else:
+            lines.append("Ожидание входа в игру")
+    else:
+        lines.extend(["", tutorial_summary(details, entry.get("tutorial_enabled"))])
     cbt2_info = details.get("cbt2_setup")
     if isinstance(cbt2_info, dict) and cbt2_info.get("enabled"):
         lines.extend(["", "💎 Автопрокачка CBT2", str(cbt2_info.get("summary") or "выполняется")])

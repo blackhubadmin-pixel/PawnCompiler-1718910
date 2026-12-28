@@ -2870,8 +2870,8 @@ def worker(profile, mode, tutorial=False, tutorial_test=False, *,
                 api = bot.api
                 promo.tick(
                     api,
-                    spawned=(auth_state in ("authenticated", "submitted") and spawn_queued
-                             and spawn_options is None),
+                    spawned=(auth_state in ("authenticated", "submitted")
+                             and (spawn_queued or world_seen) and spawn_options is None),
                     training_active=(promo.active and
                                      (tutorial_quest_active or (mode == "auto" and api.getbothealth() == 50))),
                 )
