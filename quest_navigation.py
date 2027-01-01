@@ -1,8 +1,10 @@
 """Navigation from system/bot_gui.pyw, driven by live PyRakBR events."""
+from game_interaction import sync_standing, standing_at
 import math
 import re
 import time
 
+OFFSETS = ((0,0), (1,0), (0,-1), (-1,0), (0,1), (1,-1), (-1,-1), (-1,1), (1,1))
 HELPERS = ((2743.3, -2432.9, 21.8), (2742.3, -2434.4, 21.8),
            (2741.7, -2434.3, 21.8), (2743.3, -2434.7, 21.8))
 BANKS = {3: ((1850.93, 2037.30, 16.40), 45, 63),
@@ -13,6 +15,7 @@ EXIT = (2892.55, 2483.04, 1051.04)
 
 class Navigation:
     def __init__(self):
+        self.recorded_bank = False
         self.phase = ""
         self.kind = None
         self.branches = []
@@ -22,10 +25,11 @@ class Navigation:
         self.ui = None
         self.opened = False
         self.clicks = []
+        self.synced = None
 
     def goal(self, q):
         if q.need_helper:
-            if self.phase not in ("return", "exit"):
+            if self.phase not in ("return", "exit", "helper"):
                 self.phase, self.tries, self.due = "return", 0, time.monotonic() + .8
             return
         kind = "bank" if q.bank_step else q.shop
@@ -106,6 +110,8 @@ class Navigation:
             if not bank and len(found) > 1:
                 return None, anchor
             return min(found)[1:]
+        if bank and self.recorded_bank:
+            return (64, (2893.08,2481.4,1051.05)) if exit_bank else (47, anchor)
         if bank and self.branch in BANKS:
             return BANKS[self.branch][2 if exit_bank else 1], anchor
         if self.kind == "одежды" and math.dist(anchor[:2], (-2427.04,1128.51)) < 3:
@@ -191,9 +197,32 @@ class Navigation:
                     q.send_ui(181, {"c": 1})
                 self.tries += 1
                 self.due = now + 1.5
-        elif self.phase == "helper" and self.helper and self.tries < 4:
-            if self.approach(api, self.helper, 1):
-                q.accept_left, q.accept_until = 2, now + 12
-                q.interact_helper()
-                self.tries += 1
-                self.due = now + 10
+        elif self.phase == "helper" and self.helper and self.tries < len(OFFSETS):
+            dx, dy = OFFSETS[self.tries]
+            x, y, z = self.helper
+            target = (x + dx, y + dy, z)
+            if not self.approach(api, target, .45):
+                self.synced = None
+                q.status = "Подхожу к Помощнику"
+                return
+            if self.synced != target:
+                if sync_standing(api, target, .5, inside=False):
+                    self.synced, self.due = target, now + 1.5
+                    q.status = "У Помощника · позиция отправлена"
+                else:
+                    q.status = "Жду синхронизацию у Помощника"
+                return
+            self.synced = None
+            if not standing_at(api, target, .5, inside=False):
+                return
+            q.accept_left, q.accept_until = 2, now + 12
+            if q.interact_helper() is False:
+                q.status = "Повторяю нажатие у Помощника"
+                self.due = now + 2
+                return
+            self.tries += 1
+            q.status = "Нажал кнопку у Помощника · жду награду"
+            q.log("[QUEST] " + q.status)
+            self.due = now + 10
+        elif self.phase == "helper" and self.tries >= len(OFFSETS):
+            q.status = "Помощник не ответил после обхода метки"

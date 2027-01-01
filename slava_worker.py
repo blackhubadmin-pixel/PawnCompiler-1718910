@@ -725,7 +725,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
         if chain:
             if interface_id in (127, 13) and time.monotonic() < cleanup_until:
                 archive.screen(interface_id, data)
-            if interface_id in (10, 13, 31, 39, 63, 112, 181):
+            if interface_id in (10, 13, 31, 39, 63, 74, 112, 181):
                 chain.inbox.put((interface_id, dict(data)))
             return
         if slava_reg and archive and interface_id in (13, 31, 87):

@@ -475,6 +475,10 @@ class SharedWorkerTest(unittest.TestCase):
                 reg = sessions["Quest_Two"]
                 reg._sender = Mock()
                 reg.api.sendchat = Mock()
+                reg.api.pickup_interact = Mock()
+                reg.players.bot.set_onfoot()
+                reg.players.bot.update_position(2742.15, -2434.43, 21.78)
+                reg.sync.send_player_sync = Mock()
                 reg._emit_callback("onQuestTask", tutorial.GOALS[29])
                 await_status(second_status, lambda d: d["tutorial_stage"] == 30)
                 reg._emit_callback("OnSetMoney", 20_000)
@@ -486,13 +490,21 @@ class SharedWorkerTest(unittest.TestCase):
                 await_status(second_status, lambda d: d["post_quest"] == "running")
                 for index, name in enumerate(("Банковские услуги", "Покупка скина", "Шоппинг")):
                     await_status(second_status, lambda d: d["story_action_status"] == "/quest · " + name.lower())
-                    self.assertEqual(reg.api.sendchat.call_count, index + 1)
-                    reg.api.sendchat.assert_called_with("/quest")
+                    if index:
+                        reg.api.sendchat.assert_called_with("/quest")
+                    else:
+                        reg.api.pickup_interact.assert_called_with(18)
                     reg._emit_callback("onReceiveJSON", 10, {"c":"Квесты", "s":"1. " + name}, key=10)
                     await_status(second_status, lambda d: d["story_action_status"] == name.lower())
                     time.sleep(.25)
                     reg._emit_callback("onReceiveJSON", 39, {"o":1,"mq":"Вернуться к Помощнику"}, key=39)
                     reg._emit_callback("onReceiveJSON", 31, {"o":1,"h":"Задание выполнено"}, key=31)
+                    if index == 0:
+                        await_status(second_status, lambda d: d["story_action_status"] == "Активация промокода моня")
+                        reg.api.sendchat.assert_called_with("/promo")
+                        reg._emit_callback("onReceiveJSON",13,{"i":"Вы уже активировали промокод"},key=13)
+                        await_status(second_status, lambda d: "/reward" in d["story_action_status"])
+                        reg._emit_callback("onReceiveJSON",74,{"pr":[]},key=74)
                 self.assertEqual(handles[1][0].wait(timeout=4), 0)
                 self.assertEqual(json.loads(second_status.read_text())["post_quest"], "completed")
             finally:

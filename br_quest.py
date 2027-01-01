@@ -3,6 +3,8 @@
 Ваш бот передаёт входящие UI-пакеты в on_ui_packet(payload),
 а модуль отвечает через send_ui / send_rpc / send_command.
 """
+from bank_route import Scooter, HELPER
+from quest_promo import QuestPromo
 from quest_navigation import Navigation, HELPERS
 import json
 import re
@@ -77,7 +79,7 @@ class QuestBot:
             self.send_command("/quest")
 
     def interact_helper(self):
-        self.send_rpc(BR_RPC_PICKED_UP_INTERACT, struct.pack("<i", HELPER_ID))
+        return self.send_rpc(BR_RPC_PICKED_UP_INTERACT, struct.pack("<i", HELPER_ID))
 
     # ---------- входящие пакеты ----------
     def on_ui_packet(self, payload):
@@ -218,6 +220,10 @@ class QuestChain(QuestBot):
         super().__init__(send_ui, send_rpc, send_command, log)
         self.inbox = SimpleQueue()
         self.pending = []
+        self.promo = None
+        self.promo_ready = False
+        self.promo_attempted = False
+        self.scooter = None
         self.remaining = list(QUESTS)
         self.finished = False
         self.status = "Подготовка /quest"
@@ -226,16 +232,21 @@ class QuestChain(QuestBot):
         self.selected = False
         self.goal = ""
         self.nav = Navigation()
+        self.bank_answers = 0
 
     def send_ui(self, screen, data, delay=0.15):
         self.pending.append((time.monotonic() + delay, screen, data))
 
     def advance(self):
-        self.remaining.pop(0)
+        if self.remaining.pop(0) == "bank":
+            self.promo = QuestPromo()
+            self.promo_attempted = True
+            self.scooter = None
         self.pending.clear()
         self.reset()
         self.selected = False
         self.nav = Navigation()
+        self.bank_answers = 0
         self.goal = ""
         self.attempts = 0
         self.finished = not self.remaining
@@ -255,6 +266,23 @@ class QuestChain(QuestBot):
             self.send_ui_now(10, {"r": 0, "i": "", "l": -1})
             self.status = "Жду доступности задания · " + wanted
 
+    def on_npc(self, data):
+        if not self.selected or self.remaining[0] != "bank" or self.need_helper:
+            return super().on_npc(data)
+        if self.bank_answers >= 2 or "помощник" not in str(data.get("n", "")).casefold():
+            return
+        if any(screen == 63 for _, screen, _ in self.pending):
+            return
+        wanted = ("далее", "хорошо")[self.bank_answers]
+        for button in data.get("b") or []:
+            if not isinstance(button, dict):
+                continue
+            label = clean(button.get("bn", "")).casefold().rstrip(" .!…»>")
+            key = button.get("bk")
+            if label == wanted and type(key) is int and key >= 0:
+                self.send_ui(63, {"bk": key}, delay=.7)
+                return
+
     def on_goal(self, goal):
         if not self.selected or not goal:
             return
@@ -266,8 +294,21 @@ class QuestChain(QuestBot):
         self.need_helper = goal.strip().casefold().startswith("вернуться к помощнику")
 
         self.nav.goal(self)
+        if self.need_helper and self.scooter and self.nav.helper is None:
+            self.nav.helper = HELPER
 
     def on_dialog(self, title, info):
+        if self.promo:
+            self.promo.dialog(self, title, clean_all(info))
+            return
+        if self.scooter and self.nav.phase == "scooter":
+            self.scooter.dialog(self, title, clean_all(info))
+            return
+        if self.need_helper and title.lower() == "банк":
+            self.send_ui(10, {"r":0,"l":0,"i":""})
+            return
+        if self.promo_attempted and self.shop and "магазин" in title.lower():
+            return
         if not self.nav.dialog(self, title, info):
             super().on_dialog(title, info)
 
@@ -275,14 +316,18 @@ class QuestChain(QuestBot):
         now = time.monotonic()
         while not self.inbox.empty() and not self.finished:
             screen, data = self.inbox.get()
-            if screen == "marker":
+            if self.promo and screen != 10:
+                self.promo.packet(self, screen, data)
+            elif screen == "marker":
                 self.nav.marker(api, data)
+            elif self.promo_attempted and screen in (112, 181):
+                continue
             elif screen in (112, 181) and self.shop:
                 self.nav.ui = screen if data.get("o") != 0 and data.get("c") != 1 else None
                 if self.nav.ui == 181 and not self.need_helper:
                     self.buy()
             elif screen == 31:
-                if data.get("o") != 0 and self.selected and self.goal and clean(data.get("h")) == "Задание выполнено":
+                if data.get("o") != 0 and self.selected and (self.goal or (self.remaining[0] != "bank" and not self.pending)) and clean(data.get("h")) == "Задание выполнено":
                     self.log("[QUEST] выполнено · " + self.remaining[0])
                     self.send_ui_now(31, {"c": 1})
                     self.advance()
@@ -293,30 +338,60 @@ class QuestChain(QuestBot):
         for item in self.pending[:]:
             if item[0] <= now:
                 self.pending.remove(item)
-                self.send_ui_now(*item[1:])
+                sent = self.send_ui_now(*item[1:])
+                if (item[1] == 63 and sent is not False and self.remaining[0] == "bank"
+                        and not self.need_helper and self.bank_answers < 2):
+                    self.bank_answers += 1
+                    self.log("[QUEST] Помощник · " + ("Далее", "Хорошо")[self.bank_answers-1])
+        if self.promo:
+            self.promo.tick(self, now)
+            return
         mobile = frozen is not True and api.getbotsyncstate() == "onfoot"
         if not self.selected and now >= self.next_menu:
             key = self.remaining[0]
-            if key == "bank" and self.attempts and mobile and api.getbotposition():
-                target = HELPERS[(self.attempts-1) % len(HELPERS)]
+            if key == "bank" and not (mobile and api.getbotposition()):
+                self.status = "Жду возможности подойти к Помощнику"
+                return
+            if key == "bank":
+                target = HELPER if not self.attempts else HELPERS[(self.attempts-1) % len(HELPERS)]
                 if not self.nav.approach(api, target, 1):
                     self.status = "Иду к Помощнику"
                     return
             self.wanted = QUESTS[key]
-            self.deadline = now + 10
-            self.next_menu = now + (12 if self.attempts < 2 else 60)
+            self.deadline = now + 15
+            self.next_menu = now + (16 if self.attempts < 2 else 60)
             self.attempts += 1
             self.status = "/quest · " + self.wanted
             self.log("[QUEST] " + self.status)
-            if key == "bank" and mobile and self.attempts > 1 and api.getbotposition():
+            if key == "bank" and mobile and api.getbotposition():
+                api.session.sync.send_player_sync()
                 self.interact_helper()
             else:
                 self.send_command("/quest")
+        if self.selected and self.remaining[0] == "bank" and not self.need_helper:
+            if self.bank_answers < 2:
+                if now < self.accept_until - 11:
+                    return
+                self.status = "Помощник · жду «" + ("Далее", "Хорошо")[self.bank_answers] + "»"
+                return
+            if self.bank_step == "menu" and self.nav.phase == "gps":
+                self.nav.phase = "scooter"
+                self.scooter = Scooter()
+            if self.nav.phase == "scooter":
+                if frozen is not True and not self.pending:
+                    self.scooter.tick(self, api, now)
+                return
+            if not self.goal:
+                self.status = "Жду цель «Открыть счёт в банке»"
         if self.selected and not self.goal and now > self.accept_until + 5:
+            self.bank_answers = 0
             self.selected = False
             self.accept_left = 0
             self.next_menu = now + 1
             self.status = "Нет подтверждения задания · повторяю запрос"
+        if self.selected and self.promo_attempted and self.shop and not self.need_helper:
+            self.status = ("Предметы получены · жду подтверждения задания" if self.promo_ready else "Промонаграды не подтверждены · покупка отключена")
+            return
         if self.selected and mobile and not self.pending:
             self.nav.tick(self, api, now)
 
@@ -340,9 +415,15 @@ class QuestChain(QuestBot):
                     "complete": "Жду подтверждение банка"}.get(self.bank_step, "Жду следующую цель")
         if phase in ("entry", "exit") and nav.tries:
             step = ("Жду подтверждение входа" if phase == "entry" else "Жду подтверждение выхода")
-        if phase == "helper" and nav.tries:
-            step = "Жду награду от Помощника"
+        if phase == "helper" and nav.helper:
+            step = self.status
         if self.status.startswith(("GPS ·", "Жду подтверждения перехода")):
+            step = self.status
+        if key == "bank" and self.selected and not self.need_helper and self.bank_answers < 2:
+            step = self.status
+        if self.promo:
+            title, step = "/promo · моня", self.status
+        if phase == "scooter" or (self.promo_attempted and self.shop and not self.need_helper):
             step = self.status
         lines = [title, step]
         if nav.branches and phase in ("gps", "root", "list", "marker"):
@@ -357,7 +438,7 @@ class QuestChain(QuestBot):
         if distance is not None:
             lines.append(f"До точки {distance:.1f} м")
         # Menu retries and repeated markers must not reset the stall timer.
-        milestone = (key, self.selected, self.goal, len(nav.results), self.bank_step,
+        milestone = (key, self.status, self.bank_answers, self.selected, self.goal, len(nav.results), self.bank_step,
                      self.shop_buying, self.shop_confirmed,
                      "gps" if phase in ("gps","root","list","marker") else phase)
         if paused or milestone != getattr(self, "_milestone", None):
