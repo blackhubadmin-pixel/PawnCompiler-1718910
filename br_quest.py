@@ -457,3 +457,39 @@ class QuestChain(QuestBot):
         if frozen and not paused:
             lines.append("Игра заблокировала движение")
         return "\n".join(lines)
+
+    def stage(self):
+        if self.finished:
+            return 48, "Все задания выполнены"
+        if self.promo:
+            if self.promo.phase in ("start", "menu", "input", "confirm"):
+                return 44, "Активировать промокод «моня»"
+            if self.promo.ids and self.promo.ids[0] == getattr(self.promo, "clothing_id", None):
+                return 46, "Забрать одежду"
+            return 45, "Забрать аксессуар"
+        if self.remaining[0] == "skin":
+            return 47, "Получить награду за «Покупку скина»"
+        if self.remaining[0] == "shop":
+            return 48, "Получить награду за «Шоппинг»"
+        if self.need_helper:
+            if self.nav.phase in ("return", "exit"):
+                return 41, "Выйти из банка"
+            if self.nav.synced or self.nav.tries:
+                return 43, "Взаимодействовать с Помощником и получить награду"
+            return 42, "Вернуться к Помощнику"
+        if self.nav.phase == "inside":
+            return 40, "Открыть счёт в банке"
+        if self.nav.phase == "entry":
+            return 39, "Войти в банк"
+        if self.scooter:
+            return {"walk": (35, "Подойти к аренде транспорта"),
+                    "menu": (36, "Выбрать скутер"), "confirm": (36, "Подтвердить аренду"),
+                    "seat": (37, "Сесть за руль скутера"),
+                    "drive": (38, "Доехать до банка"), "exit": (39, "Войти в банк")}[self.scooter.state]
+        if self.selected:
+            if not self.bank_answers:
+                return 33, "Помощник · Далее"
+            return 34, "Помощник · Хорошо и подтверждение цели"
+        if self.wanted:
+            return 32, "Выбрать «Банковские услуги»"
+        return 31, "Подойти к Помощнику"

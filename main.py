@@ -22,7 +22,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 import rakbot
 from promo import CODE as PROMO_CODE
 from slava.routes import progress_text
-from story_log import format_story_log
+from story_log import format_story_log, quest_header
 import stations
 import brversion
 from autopumping import cbt2_transfer
@@ -4057,14 +4057,16 @@ def tutorial_summary(details, enabled):
         }.get(state, "Автопрохождение выключено")
     stage = details.get("tutorial_stage")
     if details.get("quest_detail"):
-        summary = "📚 Дядя Слава · 30/30 ✅\n" + details["quest_detail"]
+        stage_label = (f"Этап {details['quest_stage']}/48 · {details['quest_stage_name']}"
+                       if details.get("quest_stage") else "Пролог завершён")
+        summary = "📚 SLAVA REG · " + stage_label + "\n" + details["quest_detail"]
         age = int(time.time() - (details.get("quest_updated") or time.time()))
         if age >= 15 and details.get("post_quest") == "running":
             summary += f"\n⚠️ Данные не обновлялись {age} с"
         return summary
     lines = ["📚 Дядя Слава"]
     if stage:
-        lines.append(f"Этап {stage}/30 · {details.get('tutorial_task') or 'Ожидание цели'}")
+        lines.append(f"Этап {stage}/{details.get('stage_total') or 30} · {details.get('tutorial_task') or 'Ожидание цели'}")
     if route := progress_text(details.get("route_progress")):
         lines.append(route)
     if action := details.get("story_action_status"):
@@ -4305,6 +4307,9 @@ async def logs_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     engine_log = status.get("engine_log", [])
     cbt2_info = status.get("cbt2_setup")
     body = "\n".join(events) if events else "Событий пока нет."
+    if entry.get("tutorial_enabled") or status.get("story_progress"):
+        header = quest_header(status, entry["process"].poll() is None)
+        body = header + "\n\n" + body
     if isinstance(cbt2_info, dict) and cbt2_info.get("enabled"):
         body += "\n\n— автопрокачка CBT2 —\n" + format_cbt2_upgrade_log(cbt2_info)
     if engine_log:

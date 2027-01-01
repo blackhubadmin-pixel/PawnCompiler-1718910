@@ -63,6 +63,8 @@ def format_story_log(number, info, details, alive, compact=False):
         status = "Ожидает в очереди сервера"
     elif not info.get("online"):
         status = clean(info.get("event"), 65 if compact else 120) or "Подключение"
+    elif details.get("post_quest") == "running":
+        status = "Выполняется /quest"
     elif p.get("completed"):
         status = "Обучение пройдено"
     elif p.get("blocked"):
@@ -76,17 +78,21 @@ def format_story_log(number, info, details, alive, compact=False):
     if info.get("fatal") and not compact and failure.get("stage") == "open_connection_reply":
         lines[-1] = "Статус: вход не состоялся"
         lines.append("Подключение: " + clean(failure.get("reason"), 350))
-    task = clean(details.get("tutorial_task"), 90 if compact else 250)
-    prefix = "Задание: " if alive else "Последнее задание: "
-    lines.append(prefix + (task or "ещё не получено"))
-    stage, total = p.get("stage"), p.get("total")
-    if type(stage) is int and type(total) is int and 0 <= stage <= total and total > 0:
-        lines.append(f"Этап: {stage}/{total}")
-    problem = p.get("blocked") or p.get("unmapped")
-    action = problem or details.get("story_action_status") or details.get("tutorial")
-    if action:
-        lines.append(("Причина: " if problem else "Действие: " if alive else "Последнее действие: ")
-                     + clean(action, 65 if compact else 250))
+    if "server_goal" in details:
+        lines.append(quest_header(details, alive))
+    else:
+        task = clean(details.get("tutorial_task"), 90 if compact else 250)
+        prefix = "Задание: " if alive else "Последнее задание: "
+        lines.append(prefix + (task or "ещё не получено"))
+        stage, total = p.get("stage"), p.get("total")
+        if type(stage) is int and type(total) is int and 0 <= stage <= total and total > 0:
+            lines.append(f"Этап: {stage}/{total}")
+        problem = p.get("blocked") or p.get("unmapped")
+        action = problem or details.get("story_action_status") or details.get("tutorial")
+        if action:
+            lines.append(("Причина: " if problem else "Действие: " if alive else "Последнее действие: ")
+                         + clean(action, 65 if compact else 250))
+    action = details.get("story_action_status") or details.get("tutorial")
     if not compact:
         lines.extend(location_lines(details, p.get("stage_id")))
         if details.get("story_medkit") and details["story_medkit"] != action:
@@ -143,4 +149,20 @@ def format_story_log(number, info, details, alive, compact=False):
                          else "⚠️ Версия киоска не совпадает. Обновите все файлы и перезапустите проект.")
         if not alive and details:
             lines.append("Данные последнего снимка; бот сейчас не выполняет задание.")
+    return "\n".join(lines)
+
+
+def quest_header(details, alive=True):
+    stage = details.get("quest_stage")
+    if stage:
+        line = f"Этап {stage}/48 · {clean(details.get('quest_stage_name'))}"
+    else:
+        line = f"Этап {details.get('tutorial_stage') or 0}/{details.get('stage_total') or 30}"
+    action = clean(details.get("story_action_status") or details.get("tutorial_task"))
+    lines = [line, ("Бот · " if alive else "Последнее действие · ") + (action or "ожидает задания")]
+    goal = clean(details.get("server_goal"), 250)
+    if goal:
+        lines.append(("Сервер · " if alive else "Последняя цель сервера · ") + goal)
+    else:
+        lines.append("Сервер · " + (details.get("server_goal_state") or "цель ещё не получена"))
     return "\n".join(lines)

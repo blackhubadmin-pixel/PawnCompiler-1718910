@@ -498,6 +498,10 @@ class SharedWorkerTest(unittest.TestCase):
                     await_status(second_status, lambda d: d["story_action_status"] == name.lower())
                     time.sleep(.25)
                     reg._emit_callback("onReceiveJSON", 39, {"o":1,"mq":"Вернуться к Помощнику"}, key=39)
+                    if index == 0:
+                        reg._emit_callback("onReceiveJSON", 39, {"o":1}, key=39)
+                        snapshot = await_status(second_status, lambda d: d.get("server_goal") == "Вернуться к Помощнику")
+                        self.assertEqual(snapshot["quest_stage"], 41)
                     reg._emit_callback("onReceiveJSON", 31, {"o":1,"h":"Задание выполнено"}, key=31)
                     if index == 0:
                         await_status(second_status, lambda d: d["story_action_status"] == "Активация промокода моня")
@@ -506,7 +510,10 @@ class SharedWorkerTest(unittest.TestCase):
                         await_status(second_status, lambda d: "/reward" in d["story_action_status"])
                         reg._emit_callback("onReceiveJSON",74,{"pr":[]},key=74)
                 self.assertEqual(handles[1][0].wait(timeout=4), 0)
-                self.assertEqual(json.loads(second_status.read_text())["post_quest"], "completed")
+                final_reg = json.loads(second_status.read_text())
+                self.assertEqual(final_reg["post_quest"], "completed")
+                self.assertEqual(final_reg["quest_stage"], 48)
+                self.assertIsNone(final_reg["server_goal"])
             finally:
                 for handle, _ in handles:
                     handle.terminate()

@@ -171,3 +171,22 @@ class QuestTest(unittest.TestCase):
             self.tick(1,(31,dict(o=1,h="Задание выполнено")))
         self.assertTrue(self.q.finished)
         self.api.MoveToCoord.assert_not_called()
+
+    def test_log_separates_server_and_local_step(self):
+        from story_log import quest_header, format_story_log
+        from bank_route import Scooter
+        self.assertEqual(self.q.stage()[0],31)
+        self.q.scooter = Scooter()
+        self.q.scooter.state = "drive"
+        number, name = self.q.stage()
+        self.assertEqual(number,38)
+        d = dict(quest_stage=number,quest_stage_name=name,server_goal="Открыть счёт в банке",
+                 story_action_status="Скутер · путь в банк 12/72",post_quest="running")
+        for text in (quest_header(d),format_story_log(1,{"online":True},d,True)):
+            self.assertIn("38/48",text)
+            self.assertIn("Сервер · Открыть счёт в банке",text)
+            self.assertIn("12/72",text)
+        d.update(server_goal=None,server_goal_state="цель скрыта сервером")
+        self.assertIn("Сервер · цель скрыта сервером",quest_header(d))
+        self.q.finished=True
+        self.assertEqual(self.q.stage()[0],48)

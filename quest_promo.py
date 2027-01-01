@@ -41,6 +41,8 @@ class QuestPromo:
                               and str(p.get("n","")).lower()==name and type(p.get("id")) is int), None)
                 if match:
                     self.ids.append(match["id"])
+                    if name.startswith("временная"):
+                        self.clothing_id = match["id"]
             self.phase = "next"
         elif self.ids and data.get("id")==self.ids[0] and data.get("t")==4:
             if self.phase=="preview" and data.get("s")==2:

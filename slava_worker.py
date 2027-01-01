@@ -138,6 +138,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
     source_story = story_mode and source_story
     chain = None
     quest_detail = None
+    server_goal = (None, "цель ещё не получена")
     archive = None
     story_started = False
     # Only the dedicated quest client with an existing profile is SLAVA REG.
@@ -552,6 +553,9 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("onQuestTask", sync=True)
     def on_quest(api, text):
+        nonlocal server_goal
+        if text and str(text).strip():
+            server_goal = (clean(text), None)
         nonlocal tutorial_seen, tutorial_quest_active
         nonlocal approach_after_scene, tutorial_task, last_task_key, kiosk_run, tutorial_npc, slava_stand, spawn_number
         nonlocal tutorial_walk_attempted, tutorial_walk_state, next_label_scan
@@ -722,6 +726,14 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             data = {"items": data}
         if interface_id == InterfaceID.AUTH or not isinstance(data, dict):
             return
+        nonlocal server_goal
+        if interface_id == 39:
+            if data.get("o") == 0:
+                server_goal = (None, "цель скрыта сервером")
+            elif isinstance(data.get("mq"), str) and data["mq"].strip():
+                server_goal = (clean(data["mq"]), None)
+        elif interface_id == 31 and data.get("o") != 0 and clean(data.get("h")) == "Задание выполнено":
+            server_goal = (None, "задание выполнено · новой цели нет")
         if chain:
             if interface_id in (127, 13) and time.monotonic() < cleanup_until:
                 archive.screen(interface_id, data)
@@ -1384,7 +1396,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             route = archive.snapshot() if archive else recording.snapshot((character or {}).get("position"))
             if slava_reg and approach_status and not route:
                 route = approach.snapshot((character or {}).get("position"))
-            progress = (approach_status, action_status, tutorial_task, kiosk_summary, last_interaction,
+            progress = (server_goal, chain.stage() if chain else None, approach_status, action_status, tutorial_task, kiosk_summary, last_interaction,
                         control_result, story_progress, route)
         summary = (state, in_world)
         changed = summary != last_state
@@ -1399,7 +1411,12 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
         last_snapshot_at = now
         tmp = status.with_suffix(".tmp")
         with lock:
+            stage_num, stage_name = chain.stage() if chain else (None, None)
+            goal_text, goal_state = server_goal
             details = {"state": state, "in_world": in_world,
+                       "server_goal": goal_text, "server_goal_state": goal_state,
+                       "quest_stage": stage_num, "quest_stage_name": stage_name,
+                       "stage_total": 48 if archive and slava_reg else 30,
                        "failure": last_failure, "spawn_options": spawn_options,
                        "tutorial_task": tutorial_task if tutorial or normalize(tutorial_task) == APPROACH_TASK else None,
                        "story_progress": story_progress,
@@ -2286,6 +2303,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                     archive.active = False
                     recording.stop(bot.api)
                     tutorial_trace.append("Пролог завершён, получено 20 000 ₽ · запускаю /quest")
+                    server_goal = (None, "пролог завершён · жду цель")
                     cleanup_until = time.monotonic() + 8
                     chain = QuestChain(archive.send_br_interface, archive.send_br_rpc,
                                        bot.api.sendchat, tutorial_trace.append)
