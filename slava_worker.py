@@ -190,6 +190,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
     approach_after_scene = False
     server_position = None
     auth_block = None
+    login_sent = False
     server_queue = False
     server_queue_text = None
     network_failure = None
@@ -295,9 +296,30 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
         )
         return any(marker in plain for marker in markers)
 
+    def auth_notice(text):
+        nonlocal auth_block
+        if not slava_reg or world_seen or auth_block or not isinstance(text, str):
+            return
+        from rakbot import detect_auth_password_rejection, is_client_update_notice
+        if is_client_update_notice(text):
+            auth_block = "client_update_required"
+            record_failure(auth_block, "login", "Сервер требует обновить клиент")
+        elif login_sent and detect_auth_password_rejection(text):
+            auth_block = "auth_password_rejected"
+            record_failure(auth_block, "login", "Сервер отклонил пароль")
+
+    @emitter.on("onSendJSON", key=InterfaceID.AUTH, sync=True)
+    def login_request(api, interface_id, data):
+        nonlocal login_sent
+        if slava_reg and isinstance(data, dict) and data.get("t") == 6:
+            with lock:
+                login_sent = True
+                note("Запрос входа передан движку · жду подтверждения сервера")
+
     @emitter.on("onShowChat", sync=True)
     def on_chat(api, message):
         nonlocal server_queue, server_queue_text
+        auth_notice(message)
         with lock:
             observe_prologue(message)
             if looks_like_server_queue(message):
@@ -388,6 +410,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("onNotification", sync=True)
     def on_notification(api, text, button, has_button):
+        auth_notice(text)
         set_screen("Уведомление", text, (button,) if has_button else ())
         if (shop_visit and menus.stage == "drive_shop" and not shop_visit.inside
                 and normalize(text).replace("ё", "е").rstrip(".") == "прогресс сохранен"):
@@ -1003,6 +1026,9 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("onRegistrationState", sync=True)
     def on_registration(api, state):
+        nonlocal login_sent
+        if state in ("authenticated", "idle"):
+            login_sent = False
         with lock:
             note("Авторизация: " + str(state))
 
@@ -1065,6 +1091,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             tutorial_walk_state = "waiting_checkpoint"
             tutorial_last_point = tutorial_npc = tutorial_npc_answered = None
             if network_failure is None:
+                note("Соединение с сервером закрыто")
                 network_failure = "disconnected"
                 last_failure = {"code": "disconnected", "stage": "receive",
                                 "reason": "Получено уведомление сервера об отключении"}
@@ -1396,7 +1423,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             route = archive.snapshot() if archive else recording.snapshot((character or {}).get("position"))
             if slava_reg and approach_status and not route:
                 route = approach.snapshot((character or {}).get("position"))
-            progress = (server_goal, chain.stage() if chain else None, approach_status, action_status, tutorial_task, kiosk_summary, last_interaction,
+            progress = (login_sent, server_goal, chain.stage() if chain else None, approach_status, action_status, tutorial_task, kiosk_summary, last_interaction,
                         control_result, story_progress, route)
         summary = (state, in_world)
         changed = summary != last_state
@@ -1417,7 +1444,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                        "server_goal": goal_text, "server_goal_state": goal_state,
                        "quest_stage": stage_num, "quest_stage_name": stage_name,
                        "stage_total": 48 if archive and slava_reg else 30,
-                       "failure": last_failure, "spawn_options": spawn_options,
+                       "login_sent": login_sent, "failure": last_failure, "spawn_options": spawn_options,
                        "tutorial_task": tutorial_task if tutorial or normalize(tutorial_task) == APPROACH_TASK else None,
                        "story_progress": story_progress,
                        "story_source": bool(archive),
@@ -1532,6 +1559,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                         or (payload.get("t") == 3 and bot.session.registration.status()["pending"] == "login")
                     ):
                         auth_block = "registration_required"
+                        record_failure(auth_block, "login", "Сервер запросил регистрацию вместо входа")
                         return
                     if mode == "auto" and payload.get("o") == 1 and payload.get("r") == 1:
                         auth_block = "nickname_taken"
@@ -1584,6 +1612,13 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                         with lock:
                             note("Выбор спавна отклонён: ID не подтверждён меню")
                 auth_state = bot.session.registration.status()["state"]
+                if slava_reg and auth_state in ("timeout", "closed"):
+                    reason = ("Сервер закрыл окно авторизации" if auth_state == "closed" else
+                              "Нет подтверждения после отправки запроса входа" if login_sent else
+                              "Время авторизации истекло до отправки запроса")
+                    record_failure(auth_state, "login", reason)
+                    report(auth_state)
+                    return 1
                 if auth_state in ("authenticated", "submitted") and world_seen:
                     with lock:
                         server_queue = False

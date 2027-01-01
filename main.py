@@ -4309,6 +4309,17 @@ async def logs_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     body = "\n".join(events) if events else "Событий пока нет."
     if entry.get("tutorial_enabled") or status.get("story_progress"):
         header = quest_header(status, entry["process"].poll() is None)
+        state = status.get("state", "connecting")
+        if state == "logging_in":
+            header += ("\nВход · запрос отправлен, жду подтверждения" if status.get("login_sent")
+                       else "\nВход · ожидается отправка запроса")
+        else:
+            header += "\nСостояние клиента · " + str(state)
+        if entry.get("launch_timeout"):
+            header += "\nОстановка · за 60 с клиент не подтвердил вход"
+        if status.get("failure"):
+            failure = status["failure"]
+            header += f"\nОшибка · {failure.get('stage', '?')} · {failure.get('reason', '?')}"[:350]
         body = header + "\n\n" + body
     if isinstance(cbt2_info, dict) and cbt2_info.get("enabled"):
         body += "\n\n— автопрокачка CBT2 —\n" + format_cbt2_upgrade_log(cbt2_info)
