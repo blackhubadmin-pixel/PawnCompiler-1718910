@@ -355,6 +355,29 @@ class SourceTest(unittest.TestCase):
         self.assertTrue(self.driver.progress()["completed"])
 
 
+    def test_reg_balance_delta_and_reward_without_chat(self):
+        self.driver.require_prologue = True
+        self.player.money = 920
+        self.quest(30)
+        self.player.money = 20920
+        self.screen(13, o=1, i="Получено 20 000 ₽")
+        self.tick(9)
+        self.assertIsNone(self.driver.verified_reward())
+        self.tick(2)
+        self.assertEqual(self.driver.verified_reward(), {"amount": 20000, "balance_after": 20920})
+
+    def test_reg_existing_balance_is_not_a_credit(self):
+        self.driver.require_prologue = True
+        self.player.money = 20920
+        self.quest(30)
+        self.screen(13, o=1, i="Получено 20 000 ₽")
+        self.tick(12)
+        self.assertIsNone(self.driver.verified_reward())
+        self.driver.money_added(20000, 40920)
+        self.tick()
+        self.assertEqual(self.driver.verified_reward()["balance_after"], 40920)
+
+
 class SharedWorkerTest(unittest.TestCase):
     def test_story_clients_use_shared_runtime_and_isolated_controls(self):
         sessions = {}

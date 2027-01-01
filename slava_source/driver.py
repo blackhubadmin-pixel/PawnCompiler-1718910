@@ -87,6 +87,7 @@ class SourceStory:
         self.require_prologue = False
         self.prologue_seen = False
         self.reward_credit = None
+        self.previous_balance = None
         self.repair_menu_requested = False
         self.repair_counter_step = False
         self.skip_sent = 0.0
@@ -232,7 +233,13 @@ class SourceStory:
             self.queue.put(("reward_credit", (balance,)))
 
     def verified_reward(self):
-        confirmed = self.prologue_seen if self.require_prologue else self.state["final_reward_seen"]
+        confirmed = self.state["final_reward_seen"]
+        if self.require_prologue:
+            # Some servers only send the stage-30 reward popup. Allow the
+            # final level-up acknowledgement (7.1 s) to run before handoff.
+            confirmed = self.prologue_seen or (
+                confirmed and time.monotonic() - self.state["final_reward_at"] >= 10
+            )
         if confirmed and self.reward_credit is not None:
             return {"amount": 20_000, "balance_after": self.reward_credit}
         return None
@@ -406,6 +413,20 @@ class SourceStory:
             if self.active and not enabled:
                 self.brake()
             self.active = enabled
+            if self.require_prologue:
+                balance = api.getbotmoney()
+                if type(balance) is int:
+                    if (n == 30 and self.reward_credit is None
+                            and self.previous_balance is not None
+                            and balance - self.previous_balance == 20_000):
+                        self.reward_credit = balance
+                    self.previous_balance = balance
+                if n == 30 and self.reward_credit is not None:
+                    if self.verified_reward():
+                        return "Финальная награда получена"
+                    if s["final_reward_seen"]:
+                        return "20 000 ₽ зачислены · завершаю обработку уведомлений"
+                    return "20 000 ₽ зачислены · жду подтверждения завершения пролога"
             if s["final_reward_seen"]:
                 return ("Финальная награда получена" if self.verified_reward()
                         else "Подарок · жду зачисления 20 000 ₽")
