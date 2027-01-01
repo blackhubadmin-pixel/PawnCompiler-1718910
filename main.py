@@ -4056,6 +4056,12 @@ def tutorial_summary(details, enabled):
             "confirmation_failed": "Ошибка подтверждения пропуска",
         }.get(state, "Автопрохождение выключено")
     stage = details.get("tutorial_stage")
+    if details.get("quest_detail"):
+        summary = "📚 Дядя Слава · 30/30 ✅\n" + details["quest_detail"]
+        age = int(time.time() - (details.get("quest_updated") or time.time()))
+        if age >= 15 and details.get("post_quest") == "running":
+            summary += f"\n⚠️ Данные не обновлялись {age} с"
+        return summary
     lines = ["📚 Дядя Слава"]
     if stage:
         lines.append(f"Этап {stage}/30 · {details.get('tutorial_task') or 'Ожидание цели'}")

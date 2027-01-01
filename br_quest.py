@@ -319,3 +319,60 @@ class QuestChain(QuestBot):
             self.status = "Нет подтверждения задания · повторяю запрос"
         if self.selected and mobile and not self.pending:
             self.nav.tick(self, api, now)
+
+    def progress_text(self, character, frozen, paused):
+        import math
+        if self.finished:
+            return "✅ /quest · выполнены все 3 задания"
+        nav, now = self.nav, time.monotonic()
+        key = self.remaining[0]
+        phase = nav.phase
+        title = f"/quest · {4-len(self.remaining)}/3 · {QUESTS[key].capitalize()}"
+        step = {
+            "gps": "Готовлю запрос /gps", "root": "Жду меню GPS",
+            "list": "Жду список мест", "marker": "Жду метку GPS",
+            "entry": "Иду ко входу", "exit": "Иду к выходу из банка",
+            "return": "Выход из интерьера", "helper": "Иду к Помощнику" if nav.helper else "Жду метку Помощника",
+            "inside": "Жду подтверждение покупки" if self.shop_buying else "Жду меню магазина",
+        }.get(phase, "Жду цель от сервера" if self.selected else self.status)
+        if phase == "inside" and key == "bank":
+            step = {"menu": "Жду меню /bank", "name": "Создание счёта",
+                    "complete": "Жду подтверждение банка"}.get(self.bank_step, "Жду следующую цель")
+        if phase in ("entry", "exit") and nav.tries:
+            step = ("Жду подтверждение входа" if phase == "entry" else "Жду подтверждение выхода")
+        if phase == "helper" and nav.tries:
+            step = "Жду награду от Помощника"
+        if self.status.startswith(("GPS ·", "Жду подтверждения перехода")):
+            step = self.status
+        lines = [title, step]
+        if nav.branches and phase in ("gps", "root", "list", "marker"):
+            lines.append(f"Проверено отделений {len(nav.results)}/{len(nav.branches)}")
+        if nav.branch and phase in ("entry", "inside", "exit"):
+            lines.append(f"Банк №{nav.branch}")
+        if nav.tries:
+            lines[-1] += f" · попытка {nav.tries}"
+        pos = character.get("position")
+        target = character.get("target") or {"entry": nav.target, "helper": nav.helper}.get(phase)
+        distance = math.dist(pos, target) if pos and target else None
+        if distance is not None:
+            lines.append(f"До точки {distance:.1f} м")
+        # Menu retries and repeated markers must not reset the stall timer.
+        milestone = (key, self.selected, self.goal, len(nav.results), self.bank_step,
+                     self.shop_buying, self.shop_confirmed,
+                     "gps" if phase in ("gps","root","list","marker") else phase)
+        if paused or milestone != getattr(self, "_milestone", None):
+            self._milestone, self._best, self._changed = milestone, distance, now
+        elif distance is not None and (self._best is None or distance < self._best - .25):
+            self._best, self._changed = distance, now
+        idle = int(now - self._changed)
+        if paused:
+            lines.append("⏸ Пауза или ручное управление")
+        elif idle >= 30:
+            lines.append(f"⚠️ Нет прогресса {idle} с · возможное зависание")
+        elif character.get("target") and idle < 3:
+            lines.append("🟢 Движение к цели")
+        else:
+            lines.append(f"Последний прогресс {idle} с назад")
+        if frozen and not paused:
+            lines.append("Игра заблокировала движение")
+        return "\n".join(lines)

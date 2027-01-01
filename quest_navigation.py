@@ -76,10 +76,17 @@ class Navigation:
                 if len(self.results) < len(self.branches):
                     self.phase, self.due, self.tries = "gps", time.monotonic() + 2, 0
                     return
-                pos = api.getbotposition()
-                self.branch = min(self.results, key=lambda i: math.dist(pos[:2], self.results[i][:2]))
-                xyz = BANKS[self.branch][0] if self.branch in BANKS else self.results[self.branch]
+                self.choose_bank(api)
+                return
             self.phase, self.target, self.tries, self.due = "entry", xyz, 0, 0
+
+    def choose_bank(self, api):
+        pos = api.getbotposition()
+        if not pos:
+            return
+        self.branch = min(self.results, key=lambda i: math.dist(pos[:2], self.results[i][:2]))
+        self.target = BANKS[self.branch][0] if self.branch in BANKS else self.results[self.branch]
+        self.phase, self.tries, self.due = "entry", 0, 0
 
     def pickup(self, api, exit_bank):
         anchor = EXIT if exit_bank else self.target
@@ -124,6 +131,11 @@ class Navigation:
         inside = math.dist(pos, INTERIOR) < 12 if bank else pos[2] >= 1000
         if self.phase in ("gps", "root", "list", "marker"):
             if self.tries >= 3:
+                if bank and self.results:
+                    self.choose_bank(api)
+                    q.status = q.goal
+                    q.log(f"[QUEST] GPS · выбран банк №{self.branch} из полученных меток")
+                    return
                 q.status = "GPS · не получена метка"
                 return
             self.tries += 1

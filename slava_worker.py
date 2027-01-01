@@ -137,6 +137,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
         source_story = os.environ.get("RAKBOT_SLAVA_ENGINE", "source") != "legacy"
     source_story = story_mode and source_story
     chain = None
+    quest_detail = None
     archive = None
     story_started = False
     # Only the dedicated quest client with an existing profile is SLAVA REG.
@@ -1403,6 +1404,8 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                        "tutorial_task": tutorial_task if tutorial or normalize(tutorial_task) == APPROACH_TASK else None,
                        "story_progress": story_progress,
                        "story_source": bool(archive),
+                       "quest_detail": quest_detail,
+                       "quest_updated": time.time() if quest_detail else None,
                        "post_quest": ("completed" if chain and chain.finished else
                                       "running" if chain else "waiting" if archive and slava_reg else None),
                        "story_reward": archive.verified_reward() if archive else None,
@@ -1581,6 +1584,8 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                                      target=api.getbottargetposition(), money=api.getbotmoney(),
                                      interior=api.getbotinterior(), health=api.getbothealth(),
                                      sync=api.getbotsyncstate())
+                    quest_detail = chain.progress_text(
+                        character, frozen, tutorial_walk_state == "manual_stage" or archive.state["paused"])
                     if chain.finished:
                         tutorial_trace.append("[QUEST] Все три квеста выполнены")
                         report("stopped")

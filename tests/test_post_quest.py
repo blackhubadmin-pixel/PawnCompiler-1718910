@@ -93,3 +93,22 @@ class QuestTest(unittest.TestCase):
             self.assertFalse(main.story_account_completed(entry))
             status["post_quest"] = "completed"
             self.assertTrue(main.story_account_completed(entry))
+
+    def test_partial_gps_and_stall(self):
+        import main
+        nav = self.q.nav
+        nav.phase, nav.kind, nav.tries = "marker", "bank", 3
+        nav.branches = [5, 3]
+        nav.results = {5: (-2112.39, 2169.02, 57.71)}
+        nav.tick(self.q, self.api, self.now)
+        self.assertEqual((nav.phase, nav.branch), ("entry", 5))
+        char = {"position":(-2113, 2157.77, 58.72), "target":nav.target}
+        self.assertIn("10.0 м", self.q.progress_text(char, False, False))
+        self.now += 31
+        detail = self.q.progress_text(char, False, False)
+        self.assertIn("Нет прогресса 31", detail)
+        summary = main.tutorial_summary({"quest_detail":detail, "tutorial":"completed"}, True)
+        self.assertIn("Банк №5", summary)
+        self.assertNotIn("уведомление о награде", summary)
+        char["position"] = (-2113, 2160, 58.72)
+        self.assertNotIn("Нет прогресса", self.q.progress_text(char, False, False))
