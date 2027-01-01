@@ -43,13 +43,13 @@ check("json strings inside", main.nick_tokens('{"list": ["A_B C_D"]}') == ["A_B"
       main.nick_tokens('{"list": ["A_B C_D"]}'))
 
 with TemporaryDirectory() as folder, patch.object(rakbot, "DATA", pathlib.Path(folder)):
-    with patch.object(rakbot.secrets, "randbelow", return_value=0):
+    with patch.object(rakbot.secrets.SystemRandom, "shuffle", return_value=None):
         used = {"aleksandr_abramov"}
         existing = rakbot.profile_path("127.0.0.1", 5125, "Aleksandr_Avdeev")
         existing.parent.mkdir(parents=True)
         existing.touch()
         nick = rakbot.random_nick("127.0.0.1", 5125, used)
-        check("generated name skips reserved nick and existing profile", nick == "Aleksandr_Alekseev", nick)
+        check("generated name skips reserved nick and existing profile", nick == "Aleksey_Alekseev", nick)
 
     nicks = set()
     for _ in range(150):
@@ -59,10 +59,15 @@ with TemporaryDirectory() as folder, patch.object(rakbot, "DATA", pathlib.Path(f
         assert first in rakbot._FIRST_NAMES and last in rakbot._SURNAMES
         assert main.parse_nick_lines(nick) == ([nick], None)
     check("generated batch has 150 valid unique names", len(nicks) == 150)
+    check("batch prefers fresh surnames", len({n.split("_")[1] for n in nicks}) == 150)
+    check("batch uses all available first names", len({n.split("_")[0] for n in nicks}) == len(rakbot._FIRST_NAMES))
+    check("surname dictionary has no duplicates", len(rakbot._SURNAMES) == len(set(rakbot._SURNAMES)))
+    check("all RP combinations fit", max(map(len, rakbot._FIRST_NAMES)) + 1 + max(map(len, rakbot._SURNAMES)) <= 32)
 
-    with patch.object(rakbot.secrets, "randbelow", return_value=0):
+    with patch.object(rakbot.secrets.SystemRandom, "shuffle", return_value=None):
         first = rakbot.random_story_nick("127.0.0.1", 5125, set(), first_name="Ivan")
         surname = first.split("_")[1]
+        check("story picks a complete surname", surname in rakbot._SURNAMES)
         saved = rakbot.profile_path("127.0.0.1", 5125, f"Petr_{surname.upper()}")
         saved.parent.mkdir(parents=True)
         saved.touch()
@@ -159,5 +164,24 @@ check("samp query ignores non RP names and junk",
 with patch.object(rakbot.socket, "socket", side_effect=OSError("blocked")):
     check("an unreachable server just means no online list",
           rakbot.server_online_nicks("203.0.113.9", 7777) == set())
+
+with TemporaryDirectory() as folder, patch.object(rakbot, "DATA", pathlib.Path(folder)):
+    with patch.object(rakbot, "_FIRST_NAMES", ("Ivan",)), patch.object(rakbot, "_SURNAMES", ("Petrov",)):
+        for pick in (rakbot.random_nick, rakbot.random_rp_nick, rakbot.random_story_nick):
+            try:
+                pick("127.0.0.1", 5125, set(), busy={"IVAN_PETROV"})
+            except ValueError:
+                check(pick.__name__ + " respects a fully occupied online pool", True)
+            else:
+                check(pick.__name__ + " respects a fully occupied online pool", False)
+    with patch.object(rakbot.secrets.SystemRandom, "shuffle", return_value=None):
+        first = rakbot.random_story_nick("127.0.0.1", 5125, set(), first_name="Ivan")
+        next_nick = rakbot.random_story_nick("127.0.0.1", 5125, set(), first_name="Ivan", busy={first.upper()})
+        check("story skips an online name regardless of case", first != next_nick)
+        path = rakbot.profile_path("127.0.0.1", 5125, "ALEKSANDR_ABRAMOV")
+        path.parent.mkdir(parents=True)
+        path.write_text("{}")
+        check("auto skips a differently cased local profile",
+              rakbot.random_nick("127.0.0.1", 5125, set()).casefold() != "aleksandr_abramov")
 
 summary()
