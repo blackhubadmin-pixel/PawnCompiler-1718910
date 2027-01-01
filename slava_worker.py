@@ -163,7 +163,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
     from core.bitstream import BitStream
     from logic.json_ui import JsonUIConfig
     from logic.registration import RegistrationConfig
-    from samp.constants import RPC
+    from samp.constants import RPC, PacketID
     from samp.interfaces import InterfaceID, build_json_packet
     from samp.packets import PacketBuilder
     from samp.parsers import RPC_PARSERS, RPCParser
@@ -191,6 +191,8 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
     server_position = None
     auth_block = None
     login_sent = False
+    connection_phase = "connect"
+    disconnect_reason = None
     server_queue = False
     server_queue_text = None
     network_failure = None
@@ -898,7 +900,9 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("onSendRPC", key=RPC.CLIENT_JOIN, sync=True)
     def on_join_sent(api, rpc_id, payload):
+        nonlocal connection_phase, disconnect_reason
         with lock:
+            connection_phase, disconnect_reason = "init_game", None
             note("CLIENT_JOIN отправлен, ожидаю INIT_GAME")
 
     @emitter.on("onHandshakeFailed", sync=True)
@@ -929,6 +933,8 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("onconnect", sync=True)
     def on_connected(api):
+        nonlocal connection_phase
+        connection_phase = "login"
         nonlocal network_failure, last_failure, world_seen, arrival_interaction
         with lock:
             network_failure = last_failure = None
@@ -1026,6 +1032,9 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("onRegistrationState", sync=True)
     def on_registration(api, state):
+        nonlocal connection_phase
+        if state in ("authenticated", "submitted"):
+            connection_phase = "receive"
         nonlocal login_sent
         if state in ("authenticated", "idle"):
             login_sent = False
@@ -1044,6 +1053,21 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             note("Запрошено закрытие катсцены")
             if tutorial:
                 tutorial_trace.append("Катсцена · " + screen["Катсцена"][:100])
+
+    @emitter.on("onReceivePacket", key=PacketID.DISCONNECTION_NOTIFICATION, sync=True)
+    def capture_disconnect(api, packet_id, payload):
+        nonlocal disconnect_reason
+        raw = bytes(payload or b"").strip(b"\0")
+        try:
+            reason = raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            reason = ""
+        if reason and reason.isprintable():
+            disconnect_reason = clean(reason)[:180]
+        elif raw:
+            disconnect_reason = "текстовая причина недоступна"
+        else:
+            disconnect_reason = "сервер не указал причину"
 
     @emitter.on("disconnect", sync=True)
     def on_disconnect(api):
@@ -1091,10 +1115,12 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             tutorial_walk_state = "waiting_checkpoint"
             tutorial_last_point = tutorial_npc = tutorial_npc_answered = None
             if network_failure is None:
-                note("Соединение с сервером закрыто")
                 network_failure = "disconnected"
-                last_failure = {"code": "disconnected", "stage": "receive",
-                                "reason": "Получено уведомление сервера об отключении"}
+                where = {"connect": "при подключении", "init_game": "после CLIENT_JOIN, до INIT_GAME",
+                         "login": "при авторизации", "receive": "после авторизации"}[connection_phase]
+                reason = "Отключение " + where + " · " + (disconnect_reason or "причина неизвестна")
+                last_failure = {"code": network_failure, "stage": connection_phase, "reason": reason}
+                note(reason)
             spawn_options = None
             spawn_queued = False
             server_position = None
@@ -1103,7 +1129,6 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             textdraws.clear()
             recent_text.clear()
             unknown_ui.clear()
-            note("Соединение закрыто")
 
     bot = None
 

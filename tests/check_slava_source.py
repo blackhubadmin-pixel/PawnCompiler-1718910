@@ -379,6 +379,24 @@ class SourceTest(unittest.TestCase):
 
 
 class SharedWorkerTest(unittest.TestCase):
+    def test_disconnect_before_init_game(self):
+        from samp.constants import PacketID
+        from slava_worker import worker
+        for payload, expected in [(b"", "сервер не указал причину"), (b"Maintenance", "Maintenance")]:
+            def connect(api):
+                session = api.session
+                session.connected = True
+                session._emit_callback("onSendRPC", RPC.CLIENT_JOIN, b"", key=RPC.CLIENT_JOIN)
+                session.handler.process_packet({"type":"packet", "data":bytes([PacketID.DISCONNECTION_NOTIFICATION])+payload})
+                return False
+            with tempfile.TemporaryDirectory() as d, patch.object(BotAPI, "connect", connect), patch.object(Bot, "_load_scripts"):
+                profile = rakbot.get_profile("127.0.0.1", 5125, "Test_Local", root_dir=Path(d))
+                self.assertEqual(worker(profile, "existing", engine=Path(os.environ.get("RAKBOT_TEST_ENGINE", str(rakbot.ENGINE))), handle=rakbot.BotProcessHandle()), 1)
+                status = json.loads(profile.with_name("status.json").read_text())
+                self.assertEqual(status["failure"]["stage"], "init_game")
+                self.assertIn(expected, status["failure"]["reason"])
+                self.assertEqual(sum("Отключение" in e for e in status["events"]), 1)
+
     def test_story_clients_use_shared_runtime_and_isolated_controls(self):
         sessions = {}
 
