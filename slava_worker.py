@@ -1664,7 +1664,8 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                     quest_detail = chain.progress_text(
                         character, frozen, tutorial_walk_state == "manual_stage" or archive.state["paused"])
                     if chain.finished:
-                        tutorial_trace.append("[QUEST] Все три квеста выполнены")
+                        note("[QUEST] " + chain.status)
+                        tutorial_trace.append("[QUEST] " + chain.status)
                         report("stopped")
                         return 0
                     report(auth_state)

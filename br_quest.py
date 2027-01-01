@@ -4,7 +4,7 @@
 а модуль отвечает через send_ui / send_rpc / send_command.
 """
 from bank_route import Scooter, HELPER
-from quest_promo import QuestPromo
+from quest_promo import QuestPromo, QuestRewards
 from quest_navigation import Navigation, HELPERS
 import json
 import re
@@ -220,6 +220,7 @@ class QuestChain(QuestBot):
         super().__init__(send_ui, send_rpc, send_command, log)
         self.inbox = SimpleQueue()
         self.pending = []
+        self.rewards = None
         self.promo = None
         self.promo_ready = False
         self.promo_attempted = False
@@ -249,8 +250,9 @@ class QuestChain(QuestBot):
         self.bank_answers = 0
         self.goal = ""
         self.attempts = 0
-        self.finished = not self.remaining
-        self.status = "Все три квеста выполнены" if self.finished else "Следующий квест"
+        if not self.remaining:
+            self.rewards = QuestRewards()
+        self.status = "Сбор наград /reward" if self.rewards else "Следующий квест"
         self.next_menu = time.monotonic() + 1.5
 
     def pick_quest(self, info):
@@ -316,7 +318,9 @@ class QuestChain(QuestBot):
         now = time.monotonic()
         while not self.inbox.empty() and not self.finished:
             screen, data = self.inbox.get()
-            if self.promo and screen != 10:
+            if self.rewards:
+                self.rewards.packet(self, screen, data)
+            elif self.promo and screen != 10:
                 self.promo.packet(self, screen, data)
             elif screen == "marker":
                 self.nav.marker(api, data)
@@ -343,6 +347,9 @@ class QuestChain(QuestBot):
                         and not self.need_helper and self.bank_answers < 2):
                     self.bank_answers += 1
                     self.log("[QUEST] Помощник · " + ("Далее", "Хорошо")[self.bank_answers-1])
+        if self.rewards:
+            self.rewards.tick(self, now)
+            return
         if self.promo:
             self.promo.tick(self, now)
             return
@@ -392,11 +399,18 @@ class QuestChain(QuestBot):
         if self.selected and self.promo_attempted and self.shop and not self.need_helper:
             self.status = ("Предметы получены · жду подтверждения задания" if self.promo_ready else "Промонаграды не подтверждены · покупка отключена")
             return
+        if (self.need_helper and self.nav.phase == "helper" and self.scooter
+                and self.scooter.state != "done"):
+            if frozen is not True and not self.pending:
+                self.scooter.return_trip(self, api, now)
+            return
         if self.selected and mobile and not self.pending:
             self.nav.tick(self, api, now)
 
     def progress_text(self, character, frozen, paused):
         import math
+        if self.rewards:
+            return "/quest · 3/3 выполнены\n" + self.status
         if self.finished:
             return "✅ /quest · выполнены все 3 задания"
         nav, now = self.nav, time.monotonic()
@@ -459,6 +473,8 @@ class QuestChain(QuestBot):
         return "\n".join(lines)
 
     def stage(self):
+        if self.rewards:
+            return 48, "Сбор наград" if not self.finished else "Все задания выполнены"
         if self.finished:
             return 48, "Все задания выполнены"
         if self.promo:

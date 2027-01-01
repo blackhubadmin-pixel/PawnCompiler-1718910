@@ -73,3 +73,73 @@ class QuestPromo:
             q.promo = None
             q.next_menu = now + 1.5
             q.status = "Проверяю задания через /quest"
+
+
+class QuestRewards:
+    """Collect at most the three recorded quest payouts, never open cases."""
+    def __init__(self):
+        self.phase = "open"
+        self.due = time.monotonic() + 1.5
+        self.ids = []
+        self.claimed = set()
+        self.attempts = 0
+        self.exhausted = False
+        self.limits = {"12000 рублей":1, "10000 рублей":1, "6000 рублей":1,
+                       "4 exp":1, "3 exp":2, "кейс бомжа (x1)":3}
+        self.names = {}
+
+    def packet(self, q, screen, data):
+        if screen != 74:
+            return
+        if self.phase == "list" and isinstance(data.get("pr"), list):
+            counts = self.limits.copy()
+            self.ids.clear()
+            for item in data["pr"]:
+                if not isinstance(item,dict) or item.get("st") != 1:
+                    continue
+                rid = item.get("id")
+                name = " ".join(str(item.get("n","")).casefold().replace("х","x").split())
+                if (type(rid) is int and rid not in self.claimed and rid not in self.ids
+                        and counts.get(name,0) > 0):
+                    counts[name] -= 1
+                    self.ids.append(rid)
+                    self.names[rid] = name
+            self.phase = "next"
+        elif self.ids and data.get("id") == self.ids[0] and data.get("t") == 4:
+            if self.phase == "preview" and data.get("s") == 2:
+                q.send_ui(74, {"id":self.ids[0],"s":1,"t":4}, .3)
+                self.phase = "claim"
+            elif self.phase == "claim" and data.get("s") == 1:
+                rid = self.ids.pop(0)
+                self.claimed.add(rid)
+                self.limits[self.names[rid]] -= 1
+                q.log("[QUEST] Получено · " + self.names[rid])
+                self.phase = "next"
+                self.due = time.monotonic()+.25
+
+    def tick(self, q, now):
+        if now < self.due or q.pending:
+            return
+        if self.phase == "open":
+            self.attempts += 1
+            q.send_command("/reward")
+            q.status = "Проверяю награды за три задания"
+            self.phase, self.deadline = "list", now+10
+        elif self.phase == "next":
+            if not self.ids:
+                q.send_ui_now(74, {"c":1})
+                q.status = f"Сбор завершён · получено наград {len(self.claimed)}"
+                q.finished = True
+                return
+            rid = self.ids[0]
+            q.status = f"Получаю {self.names[rid]} · собрано {len(self.claimed)}"
+            q.send_ui(74, {"id":rid,"s":2,"t":4})
+            self.phase, self.deadline = "preview", now+8
+        elif now >= self.deadline:
+            q.send_ui_now(74, {"c":1})
+            if self.attempts < 3:
+                self.phase, self.due = "open", now+2
+            else:
+                self.exhausted = True
+                q.status = f"Сбор не подтверждён · получено наград {len(self.claimed)}"
+                q.finished = True

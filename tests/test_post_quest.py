@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import Mock, patch
-from bank_route import ROUTE, BANK, RENT, HELPER
+from bank_route import RETURN_ROUTE, ROUTE, BANK, RENT, HELPER
 from br_quest import QuestChain, prologue_complete
 from quest_navigation import BANKS, EXIT, INTERIOR, HELPERS
 
@@ -87,8 +87,23 @@ class QuestTest(unittest.TestCase):
         self.api.getbotposition.return_value = (2893.08,2481.4,1051.05)
         self.tick()
         self.api.SendPickup.assert_called_with(64)
-        self.api.getbotposition.return_value = HELPERS[0]
+        self.api.getbotposition.return_value = RETURN_ROUTE[0]
+        self.api.getvehicle.return_value = dict(vehicle_id=123,model_id=462,
+                                               **dict(zip("xyz",RETURN_ROUTE[0])))
         self.tick(4)
+        self.tick()
+        self.api.setbotvehicle.assert_called_with(123,seat_id=0)
+        self.api.getbotsyncstate.return_value = "vehicle"
+        self.tick()
+        for point in RETURN_ROUTE[1:]:
+            self.assertEqual(self.api.MoveToCoord.call_args.args,point)
+            self.assertEqual(self.api.MoveToCoord.call_args.kwargs["accel_time"],0)
+            self.api.getbotposition.return_value = point
+            self.tick()
+        self.api.setbotvehicle.assert_called_with(0)
+        self.api.getbotsyncstate.return_value = "onfoot"
+        self.tick()
+        self.api.getbotposition.return_value = HELPERS[0]
         self.tick(2)
         self.api.session.sync.send_player_sync.assert_called_once()
         self.q.send_rpc.assert_not_called()
@@ -169,6 +184,22 @@ class QuestTest(unittest.TestCase):
             self.tick(1,(10,dict(c="Квесты",s=name)))
             self.tick()
             self.tick(1,(31,dict(o=1,h="Задание выполнено")))
+        self.assertFalse(self.q.finished)
+        self.tick(2)
+        self.q.send_command.assert_called_with("/reward")
+        names = ["6000 рублей","3 EXP","КЕЙС БОМЖА (x1)","10000 рублей","3 EXP",
+                 "КЕЙС БОМЖА (x1)","12000 рублей","4 EXP","КЕЙС БОМЖА (x1)",
+                 "1000000 рублей","6000 рублей","АВТО-КЕЙС A-S CLASS 24Ч (x1)"]
+        self.tick(1,(74,{"pr":[dict(id=i,n=n,st=1) for i,n in enumerate(names)]}))
+        for i in range(9):
+            self.tick()
+            self.q.send_ui_now.assert_called_with(74,dict(t=4,s=2,id=i))
+            self.tick(.1,(74,dict(t=4,s=2,id=i)))
+            self.tick()
+            self.q.send_ui_now.assert_called_with(74,dict(t=4,s=1,id=i))
+            self.tick(.1,(74,dict(t=4,s=1,id=i)))
+            self.tick()
+        self.assertEqual(self.q.rewards.claimed,set(range(9)))
         self.assertTrue(self.q.finished)
         self.api.MoveToCoord.assert_not_called()
 
@@ -190,3 +221,28 @@ class QuestTest(unittest.TestCase):
         self.assertIn("Сервер · цель скрыта сервером",quest_header(d))
         self.q.finished=True
         self.assertEqual(self.q.stage()[0],48)
+
+    def test_return_never_takes_other_vehicle(self):
+        from bank_route import Scooter
+        ride = Scooter()
+        ride.vehicle, ride.state = 123, "exit"
+        self.api.getvehicle.return_value = dict(vehicle_id=456,model_id=462,
+                                               **dict(zip("xyz",RETURN_ROUTE[0])))
+        ride.return_trip(self.q,self.api,self.now)
+        ride.return_trip(self.q,self.api,self.now+16)
+        self.api.setbotvehicle.assert_not_called()
+        self.assertEqual(ride.state,"done")
+
+    def test_reward_duplicate_ack(self):
+        self.q.remaining = ["shop"]
+        self.q.advance()
+        self.tick(2)
+        self.tick(1,(74,{"pr":[dict(id=12,n="6000 рублей",st=1)]}))
+        self.tick()
+        self.tick(1,(74,dict(t=4,s=2,id=12)),(74,dict(t=4,s=2,id=12)))
+        self.tick()
+        self.tick(1,(74,dict(t=4,s=1,id=12)),(74,dict(t=4,s=1,id=12)))
+        self.tick()
+        self.assertEqual(self.q.rewards.claimed,{12})
+        self.assertEqual(self.q.rewards.limits["6000 рублей"],0)
+        self.assertTrue(self.q.finished)
