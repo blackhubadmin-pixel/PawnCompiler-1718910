@@ -84,6 +84,8 @@ class SourceStory:
         self.state, self.tracks = bind_tutorial(self)
         self.route_stage = None
         self.hired = False
+        self.require_prologue = False
+        self.prologue_seen = False
         self.reward_credit = None
         self.repair_menu_requested = False
         self.repair_counter_step = False
@@ -230,7 +232,8 @@ class SourceStory:
             self.queue.put(("reward_credit", (balance,)))
 
     def verified_reward(self):
-        if self.state["final_reward_seen"] and self.reward_credit is not None:
+        confirmed = self.prologue_seen if self.require_prologue else self.state["final_reward_seen"]
+        if confirmed and self.reward_credit is not None:
             return {"amount": 20_000, "balance_after": self.reward_credit}
         return None
 
@@ -247,6 +250,10 @@ class SourceStory:
                 name, args = self.queue.get_nowait()
             except Empty:
                 break
+            if name == "prologue_complete":
+                if self.state["stage"] == 30:
+                    self.prologue_seen = True
+                continue
             if name == "reward_credit":
                 if self.state["stage"] == 30 and self.reward_credit is None:
                     self.reward_credit = args[0]

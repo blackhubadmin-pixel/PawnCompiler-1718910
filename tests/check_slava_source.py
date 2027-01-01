@@ -393,7 +393,7 @@ class SharedWorkerTest(unittest.TestCase):
                 patch("socket.socket.sendto", side_effect=AssertionError):
             try:
                 for nick in ("Quest_One", "Quest_Two"):
-                    handle, status = rakbot.launch("192.0.2.1", 7777, nick, "auto", tutorial=True,
+                    handle, status = rakbot.launch("192.0.2.1", 7777, nick, "auto" if nick == "Quest_One" else "existing", password="testpass", tutorial=True,
                                                    profile_root=Path(profiles))
                     handles.append((handle, status))
                     self.assertIsInstance(handle, rakbot.BotProcessHandle)
@@ -448,6 +448,30 @@ class SharedWorkerTest(unittest.TestCase):
                 self.assertEqual(final["state"], "stopped")
                 self.assertEqual(final["story_reward"], {"amount": 20_000, "balance_after": 20_200})
                 self.assertIsNone(handles[1][0].poll())
+
+                reg = sessions["Quest_Two"]
+                reg._sender = Mock()
+                reg.api.sendchat = Mock()
+                reg._emit_callback("onQuestTask", tutorial.GOALS[29])
+                await_status(second_status, lambda d: d["tutorial_stage"] == 30)
+                reg._emit_callback("OnSetMoney", 20_000)
+                reg._emit_callback("onReceiveJSON", 13, {"i": "Получено 20 000 ₽"}, key=13)
+                time.sleep(.25)
+                self.assertIsNone(handles[1][0].poll())
+                self.assertEqual(json.loads(second_status.read_text())["post_quest"], "waiting")
+                reg._emit_callback("onShowChat", "Поздравляем! Ты успешно завершил стартовое обучение.")
+                await_status(second_status, lambda d: d["post_quest"] == "running")
+                for index, name in enumerate(("Банковские услуги", "Покупка скина", "Шоппинг")):
+                    await_status(second_status, lambda d: d["story_action_status"] == "/quest · " + name.lower())
+                    self.assertEqual(reg.api.sendchat.call_count, index + 1)
+                    reg.api.sendchat.assert_called_with("/quest")
+                    reg._emit_callback("onReceiveJSON", 10, {"c":"Квесты", "s":"1. " + name}, key=10)
+                    await_status(second_status, lambda d: d["story_action_status"] == name.lower())
+                    time.sleep(.25)
+                    reg._emit_callback("onReceiveJSON", 39, {"o":1,"mq":"Вернуться к Помощнику"}, key=39)
+                    reg._emit_callback("onReceiveJSON", 31, {"o":1,"h":"Задание выполнено"}, key=31)
+                self.assertEqual(handles[1][0].wait(timeout=4), 0)
+                self.assertEqual(json.loads(second_status.read_text())["post_quest"], "completed")
             finally:
                 for handle, _ in handles:
                     handle.terminate()
