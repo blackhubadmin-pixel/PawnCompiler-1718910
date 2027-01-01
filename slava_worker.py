@@ -130,7 +130,41 @@ def configure_guide_delivery():
     PACKET_DELIVERY[GUIDE_CLOSE_PACKET] = (PacketReliability.RELIABLE, priority, channel)
 
 
+class ConnectionTrace:
+    """Only fixed milestone labels, elapsed time and exception types belong here."""
+    def __init__(self):
+        self.started = time.monotonic()
+        self.lines = deque(maxlen=18)
+        self.lock = Lock()
+
+    def mark(self, label):
+        with self.lock:
+            self.lines.append(f"+{time.monotonic() - self.started:.3f} с · {label}")
+
+    def snapshot(self):
+        with self.lock:
+            return list(self.lines)
+
+
 def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None):
+    trace = ConnectionTrace()
+    trace.mark("SLAVA REG · запуск" if mode == "existing" else "Дядя Слава · запуск")
+    try:
+        return _run_worker(profile, mode, engine=engine, source_story=source_story,
+                           handle=handle, proxy=proxy, trace=trace)
+    except Exception as exc:
+        # Startup can fail before the normal reporter exists. Never copy exception text.
+        status = profile.with_name("status.json")
+        if not status.exists():
+            data = {"state": "error", "connection_trace": trace.snapshot(),
+                    "failure": {"code": "error", "stage": "startup", "reason": type(exc).__name__}}
+            tmp = status.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data))
+            tmp.replace(status)
+        raise
+
+
+def _run_worker(profile, mode, *, trace, engine, source_story=None, handle=None, proxy=None):
     tutorial = True
     story_mode = bool(tutorial)
     if source_story is None:
@@ -171,6 +205,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
     if source_story:
         from slava_source.driver import SourceStory, StorySync, COMMANDS
 
+    trace.mark("Модули загружены")
     emitter = LocalEventEmitter()
     account = json.loads(profile.read_text())
     if handle is None:
@@ -903,6 +938,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
         nonlocal connection_phase, disconnect_reason
         with lock:
             connection_phase, disconnect_reason = "init_game", None
+            trace.mark("CLIENT_JOIN отправлен")
             note("CLIENT_JOIN отправлен, ожидаю INIT_GAME")
 
     @emitter.on("onHandshakeFailed", sync=True)
@@ -941,6 +977,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             world_seen = False
             arrival_interaction = None
             interaction_reply.reset()
+            trace.mark("INIT_GAME получен")
             note("INIT_GAME получен: сетевое соединение установлено")
 
     @emitter.on("onReceiveJSON", key=InterfaceID.SPAWN_SELECT, sync=True)
@@ -1039,6 +1076,8 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
         if state in ("authenticated", "idle"):
             login_sent = False
         with lock:
+            if state in ("submitted", "authenticated"):
+                trace.mark("Вход подтверждён" if state == "authenticated" else "Запрос входа отправлен")
             note("Авторизация: " + str(state))
 
     @emitter.on("onCinematic", sync=True)
@@ -1057,6 +1096,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
     @emitter.on("onReceivePacket", key=PacketID.DISCONNECTION_NOTIFICATION, sync=True)
     def capture_disconnect(api, packet_id, payload):
         nonlocal disconnect_reason
+        trace.mark("Получено уведомление об отключении")
         raw = bytes(payload or b"").strip(b"\0")
         try:
             reason = raw.decode("utf-8").strip()
@@ -1071,6 +1111,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("disconnect", sync=True)
     def on_disconnect(api):
+        trace.mark("Соединение закрыто · " + connection_phase)
         nonlocal spawn_options, spawn_queued, server_position, network_failure, last_failure
         nonlocal tutorial_seen, tutorial_quest_active, tutorial_skip_attempted, tutorial_skip_error
         nonlocal tutorial_confirmation_attempted, tutorial_confirmation_sent
@@ -1403,7 +1444,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
     last_snapshot_at = 0.0
     state_path = status.with_name("state.json")
 
-    def report(state):
+    def report(state, *, force=False):
         nonlocal last_report, last_state, last_snapshot_at, world_seen, last_progress
         now = time.monotonic()
         approach_status = approach.status
@@ -1457,7 +1498,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             state_tmp.write_text(json.dumps({"state": state, "in_world": in_world}, separators=(",", ":")))
             state_tmp.replace(state_path)
             last_state = summary
-        elif progress == last_progress and now - last_snapshot_at < 3.0:
+        elif not force and progress == last_progress and now - last_snapshot_at < 3.0:
             return
         last_progress = progress
         last_snapshot_at = now
@@ -1514,7 +1555,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                                                point=route["index"], total=route["total"])
                                           if route else None),
                        "spawn_queued": spawn_queued, "position": server_position,
-                       "events": list(events),
+                       "events": list(events), "connection_trace": trace.snapshot(),
                        "character": character, "frozen": frozen, "checkpoint": checkpoint,
                        "race_checkpoint": race_checkpoint, "map_icons": dict(list(map_icons.items())[:30]),
                        "nearby_labels": nearby_labels, "nearby_pickups": nearby_pickups,
@@ -1558,7 +1599,11 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             record_failure("transport_error", "proxy", "Не удалось настроить SOCKS5-прокси с UDP")
             report("transport_error")
             return 1
-        configure_client_join(bot.session)
+        trace.mark("Клиент создан · " + ("прокси" if proxy else "прямое соединение"))
+        if slava_reg:
+            trace.mark("Штатное подключение PyRakBR")
+        else:
+            configure_client_join(bot.session)
         if source_story:
             archive = SourceStory(bot.api, transport, recording, story_actions,
                                   lambda text: tutorial_trace.append(clean(text)))
@@ -1596,7 +1641,10 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
         if stopping:
             report("stopped")
             return 0
+        trace.mark("Вызов connect()")
+        report("connecting", force=True)
         connected = bot.api.connect()
+        trace.mark("connect() вернул " + str(bool(connected)))
         if not connected:
             if not (bot.session.is_reconnecting() or bot.session.is_handshake_recovery_pending()):
                 report(network_failure or "connection_failed")

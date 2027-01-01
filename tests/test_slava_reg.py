@@ -173,6 +173,61 @@ class SlavaRegTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(launched, ["Ivan_Petrov", "Oleg_Smirnov"])
         self.assertTrue(self.ctx.bot_data["batch_queue_settled"])
 
+    async def test_second_disconnect_keeps_first_running_and_blocks_third(self):
+        def state(entry):
+            return "disconnected" if entry["nick"] == "Oleg_Smirnov" else "authenticated"
+
+        self.read_state = state
+        self.alive_polls = 60
+        def terminate(entry):
+            entry["process"].exited = True
+
+        with (patch.object(main, "stop_process", new_callable=AsyncMock, side_effect=terminate) as stop,
+              patch.object(main, "bot_launch_gap_sec", return_value=0) as gap):
+            await self.run_flow(LIST + "\nPavel_Ivanov: third")
+        gap.assert_called_once()
+        self.assertEqual(list(self.procs), ["Ivan_Petrov", "Oleg_Smirnov"])
+        self.assertEqual([c.args[0]["nick"] for c in stop.await_args_list], ["Oleg_Smirnov"])
+        self.assertTrue(self.procs["Ivan_Petrov"].status_snapshot["story_progress"]["completed"])
+        self.assertIn("/logs 2", self.all_sent_text())
+
+    async def test_first_disconnect_reports_logs_and_never_starts_second(self):
+        self.read_state = lambda entry: "disconnected"
+        with patch.object(main, "stop_process", new_callable=AsyncMock):
+            await self.run_flow(LIST)
+        self.assertEqual(list(self.procs), ["Ivan_Petrov"])
+        self.assertIn("/logs 1", self.all_sent_text())
+        self.assertIn("disconnected", self.all_sent_text())
+
+    async def test_early_worker_exception_does_not_log_credentials(self):
+        import json
+        import slava_worker
+        profile = rakbot.DATA / "account.json"
+        with patch.object(slava_worker, "_run_worker", side_effect=ValueError("private-password")):
+            with self.assertRaises(ValueError):
+                slava_worker.worker(profile, "existing", engine=rakbot.DATA)
+        report = json.loads(profile.with_name("status.json").read_text())
+        self.assertEqual(report["failure"]["stage"], "startup")
+        self.assertEqual(report["failure"]["reason"], "ValueError")
+        self.assertNotIn("private-password", str(report))
+        self.assertIn("SLAVA REG", report["connection_trace"][0])
+
+    async def test_logs_show_connection_timeline(self):
+        import slava_worker
+        trace = slava_worker.ConnectionTrace()
+        trace.mark("CLIENT_JOIN отправлен")
+        trace.mark("Соединение закрыто · init_game")
+        proc = FakeProc("Ivan_Petrov", [])
+        proc.status_snapshot = {"connection_trace": trace.snapshot(), "state": "disconnected"}
+        self.ctx.bot_data["bots"] = {1: {"process": proc, "nick": proc.nick, "tutorial_enabled": True}}
+        self.ctx.args = ["1"]
+        with (patch.object(main, "show_long_screen", new_callable=AsyncMock) as show,
+              patch.object(main, "bot_keyboard", return_value=None)):
+            await main.logs_command(self.update, self.ctx)
+        body = show.await_args.args[2]
+        self.assertIn("с момента запуска", body)
+        self.assertLess(body.index("CLIENT_JOIN"), body.index("init_game"))
+
     async def test_invalid_list_never_launches_and_message_is_removed(self):
         with patch.object(rakbot, "launch", side_effect=self.fake_launch) as launch:
             await self.button("mode:slava_reg")
