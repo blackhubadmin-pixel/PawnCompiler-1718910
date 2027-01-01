@@ -1997,16 +1997,13 @@ async def advance_after_port(update, context):
         await launch_accounts(update, context)
         return
     if data["mode"] in ("auto", "slava"):
-        if data["mode"] == "slava":
-            choose_nick = rakbot.random_story_nick
-        else:
-            def choose_nick(ip, port, used):
-                return rakbot.random_nick(ip, port, used, busy=online_nicks(ip, port))
+        choose_nick = rakbot.random_story_nick if data["mode"] == "slava" else rakbot.random_nick
+        busy = await asyncio.to_thread(online_nicks, data["ip"], data["port"])
         used = set()
         accounts = []
         try:
             for _ in range(data["count"]):
-                nick = await asyncio.to_thread(choose_nick, data["ip"], data["port"], used)
+                nick = await asyncio.to_thread(choose_nick, data["ip"], data["port"], used, busy=busy)
                 used.add(nick.casefold())
                 accounts.append((nick, None))
         except ValueError as exc:
@@ -3361,7 +3358,8 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, 
                 except ValueError:
                     nick = rakbot.random_rp_nick(ip, port, used_story_nicks, busy=busy)
             else:
-                nick = rakbot.random_story_nick(ip, port, used_story_nicks, first_name=first)
+                busy = _ONLINE_NICKS.get((str(ip), int(port)), (None, set()))[1]
+                nick = rakbot.random_story_nick(ip, port, used_story_nicks, busy=busy)
         except ValueError:
             return None
         used_story_nicks.add(nick.casefold())

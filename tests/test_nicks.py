@@ -160,4 +160,23 @@ with patch.object(rakbot.socket, "socket", side_effect=OSError("blocked")):
     check("an unreachable server just means no online list",
           rakbot.server_online_nicks("203.0.113.9", 7777) == set())
 
+with TemporaryDirectory() as folder, patch.object(rakbot, "DATA", pathlib.Path(folder)):
+    with patch.object(rakbot, "_FIRST_NAMES", ("Ivan",)), patch.object(rakbot, "_SURNAMES", ("Petrov",)):
+        for pick in (rakbot.random_nick, rakbot.random_rp_nick):
+            try:
+                pick("127.0.0.1", 5125, set(), busy={"IVAN_PETROV"})
+            except ValueError:
+                check(pick.__name__ + " respects a fully occupied online pool", True)
+            else:
+                check(pick.__name__ + " respects a fully occupied online pool", False)
+    with patch.object(rakbot.secrets, "randbelow", return_value=0):
+        first = rakbot.random_story_nick("127.0.0.1", 5125, set(), first_name="Ivan")
+        next_nick = rakbot.random_story_nick("127.0.0.1", 5125, set(), first_name="Ivan", busy={first.upper()})
+        check("story skips an online name regardless of case", first != next_nick)
+        path = rakbot.profile_path("127.0.0.1", 5125, "ALEKSANDR_ABRAMOV")
+        path.parent.mkdir(parents=True)
+        path.write_text("{}")
+        check("auto skips a differently cased local profile",
+              rakbot.random_nick("127.0.0.1", 5125, set()).casefold() != "aleksandr_abramov")
+
 summary()

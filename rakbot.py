@@ -1206,6 +1206,14 @@ _FIRST_NAMES = (
     "Egor", "Evgeniy", "Ivan", "Igor", "Ilya", "Kirill", "Konstantin", "Lev",
     "Leonid", "Maksim", "Matvey", "Mikhail", "Nikita", "Nikolay", "Oleg", "Pavel",
     "Petr", "Roman", "Ruslan", "Sergey", "Stepan", "Timofey", "Fedor", "Yuriy", "Yaroslav",
+    "Adrian", "Akim", "Albert", "Anatoliy", "Andrian", "Arseniy", "Arkadiy",
+    "Artur", "Afanasy", "Veniamin", "Vsevolod", "German", "Gordey", "David",
+    "Demyan", "Dobrynya", "Evsey", "Efim", "Zakhar", "Ignat", "Innokentiy",
+    "Iosif", "Irakliy", "Klim", "Kuzma", "Lazar", "Luka", "Makar",
+    "Marat", "Mark", "Miron", "Miroslav", "Nazar", "Naum", "Platon",
+    "Prokhor", "Rodion", "Rostislav", "Savva", "Saveliy", "Svyatoslav", "Semen",
+    "Stanislav", "Taras", "Tikhon", "Trofim", "Filipp", "Eduard", "Emil",
+    "Erast", "Yan", "Yakov",
 )
 _SURNAMES = (
     "Abramov", "Avdeev", "Alekseev", "Andreev", "Antonov", "Afanasyev", "Baranov",
@@ -1222,27 +1230,30 @@ _SURNAMES = (
     "Sergeev", "Smirnov", "Sokolov", "Sorokin", "Stepanov", "Suvorov", "Tarasov",
     "Tikhonov", "Tkachev", "Titov", "Fedorov", "Filippov", "Frolov", "Kharitonov",
     "Khromov", "Tsvetkov", "Chernov", "Shestakov", "Shirokov", "Shubin", "Yakovlev",
+    "Aksenov", "Anikin", "Antipov", "Arsenyev", "Astakhov", "Babenko", "Bazhenov",
+    "Baklanov", "Balashov", "Barinov", "Barmin", "Bezrukov", "Berezin", "Bespalov",
+    "Blinov", "Bobylev", "Bolotov", "Bondarev", "Borodin", "Burov", "Bykov",
+    "Varlamov", "Vedenin", "Vershinin", "Vetrov", "Vishnyakov", "Vlasov", "Vodopyanov",
+    "Volodin", "Vorontsov", "Galkin", "Gorshkov", "Grekov", "Grinev", "Gurov",
+    "Deev", "Dementyev", "Drozdov", "Dubov", "Dudin", "Dymov", "Eliseev",
+    "Ershov", "Zhuravlev", "Zvyagin", "Zotov", "Zubov", "Kazakov", "Kalashnikov",
+    "Kapustin", "Katkov", "Kirillov", "Knyazev", "Koltsov", "Konovalov", "Kosarev",
+    "Kravtsov", "Kruglov", "Kryukov", "Kupriyanov", "Lavrov", "Larin", "Lazarev",
+    "Lapshin", "Leskov", "Litvinov", "Lobov", "Losev", "Luchin", "Lvov",
+    "Malinin", "Martynov", "Maslov", "Meshkov", "Minaev", "Miroshkin", "Molchanov",
+    "Mukhin", "Nekrasov", "Nesterov", "Nosov", "Obukhov", "Ozerov", "Panfilov",
+    "Pereverzev", "Pestov", "Platonov", "Ponomarev", "Potapov", "Privalov", "Prokhorov",
+    "Razin", "Rodin", "Rozhkov", "Rudnev", "Rusanov", "Rybakov", "Samoylov",
+    "Safonov", "Selivanov", "Silin", "Skvortsov", "Sobolev", "Solomin", "Somov",
+    "Starostin", "Strelkov", "Sychev", "Terentyev", "Timofeev", "Trofimov", "Tumanov",
+    "Uvarov", "Fadeev", "Fedotov", "Fomin", "Kholodov", "Tsarev", "Chesnokov",
+    "Chistyakov", "Sharov", "Shilov", "Shumakov", "Shcherbakov", "Yudin", "Yashin",
 )
 
 
 def random_nick(ip, port, used, *, busy=None):
     """Random RP `Name_Surname` free locally; `busy` (players online) are skipped too."""
-    online = {str(nick).casefold() for nick in (busy or ()) if nick}
-    batch = {str(nick).casefold() for nick in used if nick}
-    surnames = len(_SURNAMES)
-    total = len(_FIRST_NAMES) * surnames
-    start = secrets.randbelow(total)
-    for ignore_online in (False, True):
-        for offset in range(total):
-            first, last = divmod((start + offset) % total, surnames)
-            nick = f"{_FIRST_NAMES[first]}_{_SURNAMES[last]}"
-            key = nick.casefold()
-            if key in batch or profile_path(ip, port, nick).exists():
-                continue
-            if not ignore_online and key in online:
-                continue
-            return nick
-    raise ValueError("Все сочетания имён и фамилий для этого сервера уже заняты")
+    return random_rp_nick(ip, port, used, busy=busy)
 
 
 _STORY_SURNAME_ROOTS = (
@@ -1256,9 +1267,10 @@ _STORY_SURNAME_LINKS = (
 _STORY_SURNAME_ENDS = ("nov", "mov", "rov", "kov", "lin", "nin", "rin", "tin")
 
 
-def random_story_nick(ip, port, used, *, first_name=None):
+def random_story_nick(ip, port, used, *, first_name=None, busy=None):
     """Choose a surname absent from the local profiles and the current batch."""
     excluded = {nick.partition("_")[2].casefold() for nick in used}
+    online = {nick.casefold() for nick in (busy or ()) if nick}
     endpoint = f"{ip}_{port}_"
     profiles = DATA / "profiles"
     for folder in profiles.glob(f"{endpoint}*"):
@@ -1276,8 +1288,9 @@ def random_story_nick(ip, port, used, *, first_name=None):
         root, rest = divmod((start + offset) % total, links * endings)
         link, end = divmod(rest, endings)
         surname = _STORY_SURNAME_ROOTS[root] + _STORY_SURNAME_LINKS[link] + _STORY_SURNAME_ENDS[end]
-        if surname.casefold() not in excluded:
-            return f"{first}_{surname}"
+        nick = f"{first}_{surname}"
+        if surname.casefold() not in excluded and nick.casefold() not in online:
+            return nick
     raise ValueError("На данном сервере исчерпаны фамилии для автоматического запуска сюжета")
 
 
@@ -1291,7 +1304,7 @@ def saved_rp_nicks(ip, port):
     found = set()
     for folder in (DATA / "profiles").glob(f"{endpoint}*"):
         nick = folder.name[len(endpoint):]
-        if RP_NICK_PATTERN.fullmatch(nick):
+        if folder.is_dir():
             found.add(nick.casefold())
     return found
 
@@ -1351,14 +1364,7 @@ def server_online_nicks(ip, port, timeout=SAMP_QUERY_TIMEOUT):
 
 
 def random_rp_nick(ip, port, used, *, first_name=None, busy=None):
-    """A random free RP nickname `Name_Surname` — real RP names, never a taken one.
-
-    Both parts come from the RP lists (`_FIRST_NAMES` / `_SURNAMES`), the walk starts at a
-    `secrets`-shuffled position, so two batches never try the same order. Skipped: nicks of
-    the current batch, profiles saved for this endpoint and the online players reported by
-    the server. If the whole pool looks busy locally, a random combination is still returned
-    and the caller retries on the server's «Ник уже занят».
-    """
+    """Exclude known occupied names. Only the server knows offline registrations."""
     if first_name is not None and first_name not in _FIRST_NAMES:
         raise ValueError("Некорректное имя для автоматического RP-ника")
     firsts = (first_name,) if first_name else _FIRST_NAMES
@@ -1370,8 +1376,7 @@ def random_rp_nick(ip, port, used, *, first_name=None, busy=None):
     start = secrets.randbelow(total)
     # 1 — strictly free: nobody online, never registered here, even the surname is new;
     # 2 — online players still avoided, a repeated surname is fine;
-    # 3 — who is online now is ignored, they log out; a saved profile is never reused.
-    for stage in (1, 2, 3):
+    for stage in (1, 2):
         for offset in range(total):
             index = (start + offset) % total
             nick = f"{firsts[index // len(_SURNAMES)]}_{_SURNAMES[index % len(_SURNAMES)]}"
@@ -1380,7 +1385,7 @@ def random_rp_nick(ip, port, used, *, first_name=None, busy=None):
                 continue
             if stage == 1 and nick.partition("_")[2].casefold() in taken_surnames:
                 continue
-            if stage <= 2 and key in online:
+            if key in online:
                 continue
             return nick
     raise ValueError("Не удалось подобрать свободный RP-ник: все имена уже заняты")
