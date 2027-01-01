@@ -65,7 +65,7 @@ class SlavaRegTests(unittest.IsolatedAsyncioTestCase):
 
     def fake_launch(self, ip, port, nick, mode, password, proxy, tutorial, **kwargs):
         self.log.append(("launch", nick, mode, password, tutorial))
-        proc = FakeProc(nick, self.log, self.alive_polls)
+        proc = FakeProc(nick, self.log, self.alive_polls + (30 if nick == "Ivan_Petrov" else 0))
         proc.complete_on_exit = self.complete_on_exit
         proc.status_snapshot = {"state": "authenticated", "in_world": True, "tutorial": "running"}
         self.procs[nick] = proc
@@ -125,7 +125,7 @@ class SlavaRegTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("secret", error)
             self.assertNotIn("s1", error)
 
-    async def test_list_is_deleted_and_launch_is_sequential(self):
+    async def test_list_is_deleted_and_training_overlaps(self):
         await self.run_flow(LIST)
         self.assertEqual(self.update.message.delete.await_count, 1)  # only the list message
         launches = [item for item in self.log if item[0] == "launch"]
@@ -134,18 +134,29 @@ class SlavaRegTests(unittest.IsolatedAsyncioTestCase):
                           ("Oleg_Smirnov", "existing", "second-pass", True)])
         # Each exit is preceded by an explicit completed story status in FakeProc.
         order = [item[:2] for item in self.log]
-        self.assertEqual(order, [("launch", "Ivan_Petrov"), ("exit", "Ivan_Petrov"),
-                                 ("launch", "Oleg_Smirnov"), ("exit", "Oleg_Smirnov")])
+        self.assertEqual(order[:2], [("launch", "Ivan_Petrov"), ("launch", "Oleg_Smirnov")])
         self.assertEqual(self.ctx.bot_data["batch_total"], 2)
         self.assertNotIn("first-pass", self.all_sent_text())
         self.assertNotIn("second-pass", self.all_sent_text())
 
+    async def test_groups_wait_for_slowest_and_include_tail(self):
+        names = ["Ivan_Petrov"] + ["Player_Name" + c for c in "ABCDEFGHIJK"]
+        self.alive_polls = 100
+        await self.run_flow("\n".join(n + ": passcode" for n in names))
+        self.assertEqual(len(self.log), 24)
+        for start in range(0, len(names), 5):
+            group = names[start:start + 5]
+            events = self.log[2 * start:2 * (start + len(group))]
+            self.assertEqual([e[:2] for e in events[:len(group)]], [("launch", n) for n in group])
+            self.assertCountEqual(events[len(group):], [("exit", n) for n in group])
+
     async def test_exit_without_confirmed_story_stops_queue(self):
+        self.alive_polls = 50
         self.complete_on_exit = False
-        await self.run_flow(LIST)
+        with patch.object(main, "stop_process", new_callable=AsyncMock):
+            await self.run_flow("\n".join("Player_Name" + c + ": passcode" for c in "ABCDEF"))
         launched = [item[1] for item in self.log if item[0] == "launch"]
-        self.assertEqual(launched, ["Ivan_Petrov"])
-        self.assertNotIn("Oleg_Smirnov", self.procs)
+        self.assertEqual(launched, ["Player_Name" + c for c in "ABCDE"])
         self.assertTrue(self.ctx.bot_data["batch_queue_settled"])
 
     async def test_stuck_account_stops_queue_without_starting_next(self):
@@ -157,10 +168,9 @@ class SlavaRegTests(unittest.IsolatedAsyncioTestCase):
         with (patch.object(main, "SLAVA_REG_ACCOUNT_TIMEOUT_SEC", 0),
               patch.object(main, "stop_process", new_callable=AsyncMock, side_effect=stop) as stop_mock):
             await self.run_flow(LIST)
-        self.assertEqual([c.args[0]["nick"] for c in stop_mock.await_args_list], ["Ivan_Petrov"])
+        self.assertEqual([c.args[0]["nick"] for c in stop_mock.await_args_list], ["Ivan_Petrov", "Oleg_Smirnov"])
         launched = [item[1] for item in self.log if item[0] == "launch"]
-        self.assertEqual(launched, ["Ivan_Petrov"])
-        self.assertNotIn("Oleg_Smirnov", self.procs)
+        self.assertEqual(launched, ["Ivan_Petrov", "Oleg_Smirnov"])
         self.assertTrue(self.ctx.bot_data["batch_queue_settled"])
 
     async def test_invalid_list_never_launches_and_message_is_removed(self):
