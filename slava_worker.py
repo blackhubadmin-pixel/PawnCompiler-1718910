@@ -130,6 +130,73 @@ def configure_guide_delivery():
     PACKET_DELIVERY[GUIDE_CLOSE_PACKET] = (PacketReliability.RELIABLE, priority, channel)
 
 
+class StoryLog:
+    """Per-client history kept independently of the in-game chat buffer."""
+    def __init__(self, clean):
+        self.clean = clean
+        self.lock = Lock()
+        self.events = deque(maxlen=32)
+        self.engine = deque(maxlen=24)
+        self.notice = None
+        self.last_message = None
+
+    def add(self, text, source=None):
+        plain = re.sub(r"\{[0-9a-fA-F]{6,8}\}", "", str(text or ""))
+        plain = " ".join(self.clean(plain).split())
+        if not plain:
+            return
+        plain = re.sub(r"(?i)\b(пароль|password|token|токен|код подтверждения)\s*[:=]\s*\S+",
+                       r"\1: [скрыто]", plain)
+        stamp = time.strftime("[%H:%M:%S]")
+        line = f"{source}: {plain}" if source else plain
+        with self.lock:
+            if source:
+                now = time.monotonic()
+                if self.last_message and self.last_message[0] == plain and now - self.last_message[1] < 1:
+                    return
+                self.last_message = (plain, now)
+                # Retain the actual wording, never infer an account ban from a disconnect.
+                if re.search(r"(?i)\b(?:заблокирован\w*|забанен\w*|бан|блокировка|banned|suspended)\b", plain):
+                    self.notice = f"{stamp} {line[:600]}"
+            self.events.append(f"{stamp} {line[:600]}")
+
+    def packet(self, result):
+        if not isinstance(result, dict):
+            return
+        kind = result.get("type")
+        if kind == "rpc":
+            data = result.get("parsed_payload")
+            data = data if isinstance(data, dict) else {}
+            state = data.get("state")
+            if state == "client_message":
+                text = next((data[k] for k in ("message", "text", "msg")
+                             if isinstance(data.get(k), str) and data[k].strip()), "")
+                self.add(text, "Сообщение сервера")
+            label = state if isinstance(state, str) and re.fullmatch("[a-z_]{1,48}", state) else ""
+            number = result.get("rpc_id")
+            line = f"RPC ← {number if type(number) is int else '?'} {label}".rstrip()
+        elif kind == "interface_sync":
+            number = result.get("interface_id")
+            line = f"Интерфейс ← {number if type(number) is int else '?'}"
+        elif kind == "disconnection_notification":
+            reason = result.get("reason")
+            if not isinstance(reason, str) or reason.strip().casefold() in ("", "no reason provided"):
+                reason = "сервер не указал причину"
+            self.add(reason, "Отключение")
+            line = "Получено уведомление об отключении"
+        else:
+            return
+        with self.lock:
+            entry = time.strftime("[%H:%M:%S] ") + line
+            if not self.engine or self.engine[-1] != entry:
+                self.engine.append(entry)
+
+    def snapshot(self):
+        with self.lock:
+            return {"events": list(self.events), "engine_log": list(self.engine),
+                    "server_notice": self.notice}
+
+
 def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None):
     tutorial = True
     story_mode = bool(tutorial)
@@ -179,7 +246,6 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
     stopping = False
     request = status.with_name("spawn_request.json")
     control_request = status.with_name("control_request.json")
-    events = deque(maxlen=12)
     lock = Lock()
     spawn_options = None
     spawn_queued = False
@@ -257,6 +323,8 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             value = value.replace(proxy, "[прокси скрыт]")
         return value[:1800]
 
+    journal = StoryLog(clean)
+
     def observe_prologue(text):
         if slava_reg and archive and chain is None and prologue_complete(text):
             archive.queue.put(("prologue_complete", ()))
@@ -321,6 +389,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
     @emitter.on("onShowChat", sync=True)
     def on_chat(api, message):
         nonlocal server_queue, server_queue_text
+        journal.add(message, "Сообщение сервера")
         auth_notice(message)
         with lock:
             observe_prologue(message)
@@ -346,6 +415,8 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("OnGameText", sync=True)
     def on_game_text(api, style, duration, text):
+        if not world_seen:
+            journal.add(text, "Игровое сообщение")
         with lock:
             check_completion(text)
             recent_text.append("GameText: " + clean(text))
@@ -355,6 +426,8 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("onShowDialog", sync=True)
     def on_dialog(api, dialog_id, style, title, info, button1, button2):
+        if not world_seen and dialog_id not in (None, -1, 65535) and (title or info):
+            journal.add(f"{title or ''} {info or ''}", "Диалог")
         if chain and dialog_id not in (None, -1, 65535):
             chain.inbox.put((10, {"c": title or "", "s": info or ""}))
             return
@@ -412,6 +485,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
 
     @emitter.on("onNotification", sync=True)
     def on_notification(api, text, button, has_button):
+        journal.add(text, "Уведомление")
         auth_notice(text)
         set_screen("Уведомление", text, (button,) if has_button else ())
         if (shop_visit and menus.stage == "drive_shop" and not shop_visit.inside
@@ -886,7 +960,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                     unknown_ui.append(f"Интерфейс {interface_id}: " + " | ".join(values)[:1800])
 
     def note(message):
-        events.append(message)
+        journal.add(message)
 
     def record_failure(code, stage, reason):
         nonlocal network_failure, last_failure
@@ -1062,12 +1136,16 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
             reason = raw.decode("utf-8").strip()
         except UnicodeDecodeError:
             reason = ""
+        if reason.casefold() == "no reason provided":
+            reason = ""
+            raw = b""
         if reason and reason.isprintable():
             disconnect_reason = clean(reason)[:180]
         elif raw:
             disconnect_reason = "текстовая причина недоступна"
         else:
             disconnect_reason = "сервер не указал причину"
+        journal.add(disconnect_reason, "Отключение")
 
     @emitter.on("disconnect", sync=True)
     def on_disconnect(api):
@@ -1514,7 +1592,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                                                point=route["index"], total=route["total"])
                                           if route else None),
                        "spawn_queued": spawn_queued, "position": server_position,
-                       "events": list(events),
+                       **journal.snapshot(),
                        "character": character, "frozen": frozen, "checkpoint": checkpoint,
                        "race_checkpoint": race_checkpoint, "map_icons": dict(list(map_icons.items())[:30]),
                        "nearby_labels": nearby_labels, "nearby_pickups": nearby_pickups,
@@ -1549,7 +1627,7 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
                 registration=RegistrationConfig(
                     enabled=True, auto_login=(mode == "existing"), password=account["password"]
                 ),
-                local_emitter=emitter,
+                local_emitter=emitter, pkt_hook=journal.packet,
                 need_world_sync=True,
             )
         except Exception:
@@ -1596,8 +1674,10 @@ def worker(profile, mode, *, engine, source_story=None, handle=None, proxy=None)
         if stopping:
             report("stopped")
             return 0
+        note("Начало подключения")
         connected = bot.api.connect()
         if not connected:
+            note("Подключение не подтверждено")
             if not (bot.session.is_reconnecting() or bot.session.is_handshake_recovery_pending()):
                 report(network_failure or "connection_failed")
                 return 1

@@ -3895,8 +3895,8 @@ async def run_batch(shared, accounts, ip, port, mode, progress, tutorial=False, 
                                 except Exception as exc:
                                     logging.getLogger(__name__).warning(
                                         "Failed to stop unconfirmed story client: %s", type(exc).__name__)
-                            await publish(f"Очередь остановлена: аккаунт {number} — {nick} не прошёл сюжет до входа. "
-                                          "Следующий аккаунт не запущен.", force=True)
+                            await publish(f"Очередь остановлена: #{number} — {nick}. Вход не подтверждён. "
+                                          f"Подробности в /logs {number}", force=True)
                             return
                         if not await wait_for_story_completion(entry, number, nick):
                             return
@@ -4320,6 +4320,8 @@ async def logs_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if status.get("failure"):
             failure = status["failure"]
             header += f"\nОшибка · {failure.get('stage', '?')} · {failure.get('reason', '?')}"[:350]
+        if status.get("server_notice"):
+            header += "\nУпоминание блокировки в сообщении\n" + status["server_notice"]
         body = header + "\n\n" + body
     if isinstance(cbt2_info, dict) and cbt2_info.get("enabled"):
         body += "\n\n— автопрокачка CBT2 —\n" + format_cbt2_upgrade_log(cbt2_info)

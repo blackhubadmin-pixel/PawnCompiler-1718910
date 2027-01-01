@@ -163,6 +163,51 @@ class SlavaRegTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Oleg_Smirnov", self.procs)
         self.assertTrue(self.ctx.bot_data["batch_queue_settled"])
 
+    async def test_server_notice_survives_disconnect_and_reaches_logs(self):
+        from slava_worker import StoryLog
+        log = StoryLog(str)
+        message = "{FF0000}Ваш аккаунт заблокирован на 2 дня"
+        log.packet({"type": "rpc", "rpc_id": 7,
+                    "parsed_payload": {"state": "client_message", "message": message}})
+        log.add(message, "Сообщение сервера")
+        self.assertEqual(len(log.snapshot()["events"]), 1)
+        for i in range(40):
+            log.add(f"Событие {i}")
+        log.packet({"type": "disconnection_notification", "reason": "No reason provided"})
+        proc = FakeProc("Ivan_Petrov", [])
+        proc.exited = True
+        proc.status_snapshot = dict(log.snapshot(), state="disconnected")
+        self.ctx.bot_data["bots"] = {1: {"process": proc, "nick": proc.nick, "tutorial_enabled": True}}
+        self.ctx.args = ["1"]
+        with (patch.object(main, "show_long_screen", new_callable=AsyncMock) as show,
+              patch.object(main, "bot_keyboard", return_value=None)):
+            await main.logs_command(self.update, self.ctx)
+        body = show.await_args.args[2]
+        self.assertIn("Ваш аккаунт заблокирован на 2 дня", body)
+        self.assertNotIn("{FF0000}", body)
+        self.assertIn("журнал движка", body)
+        self.assertIn("сервер не указал причину", body)
+
+    def test_disconnect_alone_is_not_a_ban(self):
+        from slava_worker import StoryLog
+        log = StoryLog(str)
+        log.packet({"type": "disconnection_notification", "reason": "No reason provided"})
+        self.assertIsNone(log.snapshot()["server_notice"])
+        self.assertIn("сервер не указал причину", log.snapshot()["events"][-1])
+
+    def test_no_raw_packet_or_credentials_in_story_log(self):
+        from slava_worker import StoryLog
+        log = StoryLog(lambda text: text.replace("hiddenpass", "[скрыто]"))
+        log.add("hiddenpass token: privatekey", "Диалог")
+        log.packet({"type": "interface_sync", "interface_id": 8, "json": {"password": "dontprint"}})
+        for i in range(60):
+            log.packet({"type": "rpc", "rpc_id": i, "payload": b"dontprint",
+                        "parsed_payload": {"state": "set_player_name", "name": "dontprint"}})
+        snapshot = log.snapshot()
+        self.assertEqual(len(snapshot["engine_log"]), 24)
+        for secret in ("hiddenpass", "privatekey", "dontprint"):
+            self.assertNotIn(secret, str(snapshot))
+
     async def test_invalid_list_never_launches_and_message_is_removed(self):
         with patch.object(rakbot, "launch", side_effect=self.fake_launch) as launch:
             await self.button("mode:slava_reg")
